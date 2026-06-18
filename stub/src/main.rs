@@ -1,624 +1,556 @@
-use libc::{c_char, c_long};
 use std::env;
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::io::{FromRawFd, AsRawFd};
+use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::Path;
-use std::time::{Instant, Duration};
 use std::process;
-use lz4_flex::decompress;
+use std::ptr;
+
 use aes::AES128;
-use whitebox::{decrypt_message, NTRUVector, WhiteData};
-use bincode;
-use checksum::validate_blake3;
-use ctor::ctor;
+use bincode::Options;
+use checksum::{compute_crt_checksum, derive_mac_key, validate_blake3, validate_keyed_blake3};
+use lz4_flex::decompress_into;
 use raw_cpuid::CpuId;
-use rand::seq::SliceRandom;
+use whitebox::{decrypt_message, NTRUVector, WhiteData};
 
-const BIGMONKE_BYTES: &[u8] = include_bytes!("BIGMONKE");
+const BIGMONKE_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/BIGMONKE"));
+const HASH_SIZE: usize = 32;
+const HASHES_SIZE: usize = 4 * HASH_SIZE;
+const SIZES_SIZE: usize = 5 * 8;
+const FOOTER_SIZE: usize = 16;
+const MAGIC: &[u8; 8] = b"RPACK001";
+const FORMAT_VERSION: u16 = 2;
+const FLAG_ANTI_ANALYSIS: u16 = 1;
 
-const BLAKE3_SIZE: usize = 32;
+const WB_DEGREE: usize = 512;
+const WB_MODULUS: i64 = 1_231_873;
+const WB_K: usize = 5;
+const MAX_DECOMPRESSED: u64 = 2 * 1024 * 1024 * 1024;
 
-macro_rules! is_being_traced {
-    () => {{
-        let result = loop {
-            let mut file = match File::open("/proc/self/status") {
-                Ok(f) => f,
-                Err(_) => break true,
-            };
-            let mut contents = String::new();
-            if file.read_to_string(&mut contents).is_err() {
-                break true;
-            }
-            let mut traced = false;
-            for line in contents.lines() {
-                if line.starts_with("TracerPid:") {
-                    let parts: Vec<&str> = line.split_whitespace().collect();
-                    if parts.len() >= 2 {
-                        let tracer_pid = parts[1].parse::<i32>().unwrap_or(0);
-                        traced = tracer_pid != 0;
-                        break;
-                    }
-                }
-            }
-            break traced;
-        };
-        result
-    }};
+struct Footer {
+    flags: u16,
 }
 
-#[cfg(not(test))]
-macro_rules! is_traced {
-    () => {
-        if is_being_traced!() {
-            // eprintln!("Tracing detected");
-            bait();
-        }
+struct Packet<'a> {
+    encrypted: &'a [u8],
+    a1: &'a [u8],
+    a2: &'a [u8],
+    white: &'a [u8],
+    decompressed_size: u64,
+    original_mac: [u8; 32],
+    compressed_mac: [u8; 32],
+    key_hash: [u8; 32],
+    sizes: &'a [u8],
+    sizes_mac: [u8; 32],
+}
+
+fn main() {
+    let argv = match collect_arguments() {
+        Ok(value) => value,
+        Err(message) => die(&message),
     };
-}
-
-#[cfg(not(test))]
-macro_rules! timecheck {
-    () => {
-        {
-            is_traced!(); // One more check won't hurt
-            let t1 = Instant::now();
-            let t2 = Instant::now();
-            if t2.duration_since(t1) > Duration::from_millis(1) {
-                // eprintln!("Timing check failed");
-                bait();
-            }
-        }
+    let envp = match collect_environment() {
+        Ok(value) => value,
+        Err(message) => die(&message),
     };
-    ($beg:expr, $delay:expr) => {
-        {
-            is_traced!();
-            if Instant::now().duration_since($beg) > $delay {
-                // eprintln!("Timing check with delay failed");
-                bait();
-            }
-        }
+
+    let data = match read_self() {
+        Ok(data) => data,
+        Err(message) => die(&message),
     };
+    let footer = parse_footer(&data);
+    let anti_analysis = footer.flags & FLAG_ANTI_ANALYSIS != 0;
+
+    if !verify_self_hash(&data) {
+        fail("integrity check failed", anti_analysis);
+    }
+    if anti_analysis {
+        run_anti_analysis();
+    }
+
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+    }
+    set_process_name(&argv);
+
+    let packet = parse_packet(&data, anti_analysis);
+
+    let white: WhiteData = decode(&packet.white, anti_analysis, "white-box data");
+    let a1: NTRUVector = decode(&packet.a1, anti_analysis, "a1");
+    let a2: NTRUVector = decode(&packet.a2, anti_analysis, "a2");
+    validate_whitebox(&white, &a1, &a2, anti_analysis);
+
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let recovered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        decrypt_message(&white, &a1, &a2, WB_DEGREE, WB_MODULUS)
+    }));
+    std::panic::set_hook(previous_hook);
+    let recovered = match recovered {
+        Ok(bits) => bits,
+        Err(_) => fail("white-box decryption failed", anti_analysis),
+    };
+    let aes_key = bits_to_key(&recovered);
+
+    if !validate_blake3(&aes_key, &packet.key_hash) {
+        fail("recovered key does not match its checksum", anti_analysis);
+    }
+
+    let mac_key = derive_mac_key(&aes_key);
+    if !validate_keyed_blake3(&mac_key, packet.sizes, &packet.sizes_mac) {
+        fail("size authentication failed", anti_analysis);
+    }
+    let aes = AES128::new(&aes_key);
+    let compressed_data = match aes.decrypt_cbc(packet.encrypted) {
+        Some(data) => data,
+        None => fail("payload decryption or padding failed", anti_analysis),
+    };
+
+    if !validate_keyed_blake3(&mac_key, &compressed_data, &packet.compressed_mac) {
+        fail("compressed payload authentication failed", anti_analysis);
+    }
+
+    if packet.decompressed_size == 0 || packet.decompressed_size > MAX_DECOMPRESSED {
+        fail("invalid decompressed size", anti_analysis);
+    }
+    let max_from_compressed = (compressed_data.len() as u64)
+        .saturating_mul(255)
+        .saturating_add(65_536);
+    if packet.decompressed_size > max_from_compressed {
+        fail("implausible decompressed size", anti_analysis);
+    }
+
+    let output_len = packet.decompressed_size as usize;
+    let mut decompressed = Vec::new();
+    if decompressed.try_reserve_exact(output_len).is_err() {
+        fail("decompressed payload is too large", anti_analysis);
+    }
+    decompressed.resize(output_len, 0);
+    let written = match decompress_into(&compressed_data, &mut decompressed) {
+        Ok(written) => written,
+        Err(_) => fail("decompression failed", anti_analysis),
+    };
+    if written != output_len {
+        fail("decompressed size mismatch", anti_analysis);
+    }
+    if !validate_keyed_blake3(&mac_key, &decompressed, &packet.original_mac) {
+        fail("payload authentication failed", anti_analysis);
+    }
+
+    execute(&decompressed, &argv, &envp, anti_analysis);
 }
 
-/////////////////////////////////////////
-//      VM Detection Macros            //
-// Could have done it in another file  //
-// But I reuse some other macros so... //
-/////////////////////////////////////////
-macro_rules! check_hypervisor_flag {
-    () => {{
-        if let Ok(mut file) = File::open("/proc/cpuinfo") {
-            let mut contents = String::new();
-            if file.read_to_string(&mut contents).is_ok() {
-                for line in contents.lines() {
-                    if line.starts_with("flags") && line.contains("hypervisor") {
-                        return true;
-                    }
-                }
-            }
+fn parse_footer(data: &[u8]) -> Footer {
+    let minimum = HASH_SIZE + FOOTER_SIZE;
+    if data.len() < minimum {
+        die("packed file is too small");
+    }
+    let start = data.len() - minimum;
+    if &data[start..start + 8] != MAGIC {
+        die("missing rPack format magic");
+    }
+    let version = u16::from_le_bytes(data[start + 8..start + 10].try_into().unwrap());
+    if version != FORMAT_VERSION {
+        die(&format!("unsupported rPack format version {version}"));
+    }
+    let flags = u16::from_le_bytes(data[start + 10..start + 12].try_into().unwrap());
+    Footer { flags }
+}
+
+fn verify_self_hash(data: &[u8]) -> bool {
+    let split = match data.len().checked_sub(HASH_SIZE) {
+        Some(value) => value,
+        None => return false,
+    };
+    let expected: [u8; 32] = data[split..].try_into().unwrap();
+    validate_blake3(&data[..split], &expected)
+}
+
+fn parse_packet<'a>(data: &'a [u8], anti: bool) -> Packet<'a> {
+    let trailer = HASH_SIZE + FOOTER_SIZE + HASHES_SIZE + SIZES_SIZE;
+    if data.len() < trailer {
+        fail("packed file is truncated", anti);
+    }
+
+    let sizes_start = data.len() - HASH_SIZE - FOOTER_SIZE - HASHES_SIZE - SIZES_SIZE;
+    let hashes_start = sizes_start + SIZES_SIZE;
+    let sizes = &data[sizes_start..sizes_start + SIZES_SIZE];
+    let read_size = |index: usize| -> u64 {
+        u64::from_le_bytes(sizes[index * 8..index * 8 + 8].try_into().unwrap())
+    };
+
+    let encrypted_size = read_size(0);
+    let a1_size = read_size(1);
+    let a2_size = read_size(2);
+    let white_size = read_size(3);
+    let decompressed_size = read_size(4);
+
+    if encrypted_size == 0 || encrypted_size % 16 != 0 || encrypted_size < 32 {
+        fail("invalid encrypted payload size", anti);
+    }
+    if a1_size == 0 || a2_size == 0 || white_size == 0 {
+        fail("invalid metadata size", anti);
+    }
+
+    let white_start = match sizes_start.checked_sub(white_size as usize) {
+        Some(value) => value,
+        None => fail("invalid white-box size", anti),
+    };
+    let a2_start = match white_start.checked_sub(a2_size as usize) {
+        Some(value) => value,
+        None => fail("invalid a2 size", anti),
+    };
+    let a1_start = match a2_start.checked_sub(a1_size as usize) {
+        Some(value) => value,
+        None => fail("invalid a1 size", anti),
+    };
+    let encrypted_start = match a1_start.checked_sub(encrypted_size as usize) {
+        Some(value) => value,
+        None => fail("invalid encrypted payload size", anti),
+    };
+    if encrypted_start < 64 {
+        fail("invalid section layout", anti);
+    }
+
+    let mut original_mac = [0u8; 32];
+    let mut compressed_mac = [0u8; 32];
+    let mut key_hash = [0u8; 32];
+    let mut sizes_mac = [0u8; 32];
+    original_mac.copy_from_slice(&data[hashes_start..hashes_start + 32]);
+    compressed_mac.copy_from_slice(&data[hashes_start + 32..hashes_start + 64]);
+    key_hash.copy_from_slice(&data[hashes_start + 64..hashes_start + 96]);
+    sizes_mac.copy_from_slice(&data[hashes_start + 96..hashes_start + 128]);
+
+    Packet {
+        encrypted: &data[encrypted_start..a1_start],
+        a1: &data[a1_start..a2_start],
+        a2: &data[a2_start..white_start],
+        white: &data[white_start..sizes_start],
+        decompressed_size,
+        original_mac,
+        compressed_mac,
+        key_hash,
+        sizes,
+        sizes_mac,
+    }
+}
+
+fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8], anti: bool, what: &str) -> T {
+    let options = bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .allow_trailing_bytes()
+        .with_limit(bytes.len() as u64);
+    match options.deserialize(bytes) {
+        Ok(value) => value,
+        Err(_) => fail(&format!("cannot deserialize {what}"), anti),
+    }
+}
+
+fn validate_whitebox(white: &WhiteData, a1: &NTRUVector, a2: &NTRUVector, anti: bool) {
+    let shapes_ok = a1.degree == WB_DEGREE
+        && a2.degree == WB_DEGREE
+        && a1.modulus == WB_MODULUS
+        && a2.modulus == WB_MODULUS
+        && a1.vector.len() == WB_DEGREE
+        && a2.vector.len() == WB_DEGREE
+        && !a1.ntt
+        && !a2.ntt
+        && white.k == WB_K
+        && white.beta.len() == WB_K
+        && white.beta_p.len() == WB_K
+        && white.beta.iter().all(|&v| v > 0)
+        && white.beta_p.iter().all(|&v| v > 0)
+        && white.mask.len() == WB_DEGREE
+        && white.rotate < WB_DEGREE
+        && white.chal <= 2
+        && white.fb.len() == WB_DEGREE
+        && white.sb.len() == WB_DEGREE
+        && tables_are_32x32(&white.fb, WB_DEGREE)
+        && tables_are_32x32(&white.sb, WB_DEGREE)
+        && (0..WB_DEGREE).all(|i| white.fb.contains_key(&format!("fb_dim_{i}")))
+        && (0..WB_DEGREE).all(|i| white.sb.contains_key(&format!("sb_dim_{i}")))
+        && a1.verify_checksum()
+        && a2.verify_checksum()
+        && compute_crt_checksum(&white.beta) == white.beta_checksum
+        && compute_crt_checksum(&white.beta_p) == white.beta_p_checksum
+        && compute_crt_checksum(&white.mask) == white.mask_checksum;
+
+    if !shapes_ok {
+        fail("invalid white-box parameters", anti);
+    }
+
+    let mut all_data = Vec::with_capacity(6);
+    all_data.extend_from_slice(&[white.root, white.unroot, white.ninv]);
+    all_data.extend_from_slice(&[white.k as i64, white.rotate as i64, white.chal as i64]);
+    if compute_crt_checksum(&all_data) != white.data_checksum {
+        fail("white-box parameter checksum failed", anti);
+    }
+}
+
+fn tables_are_32x32(
+    tables: &std::collections::HashMap<String, Vec<Vec<i64>>>,
+    degree: usize,
+) -> bool {
+    tables.len() == degree
+        && tables
+            .values()
+            .all(|table| table.len() == 32 && table.iter().all(|row| row.len() == 32))
+}
+
+fn bits_to_key(bits: &ndarray::Array1<i64>) -> [u8; 16] {
+    let mut key = [0u8; 16];
+    for (i, slot) in key.iter_mut().enumerate() {
+        for j in 0..8 {
+            let bit = bits[i * 8 + j].rem_euclid(2) as u8;
+            *slot |= bit << j;
         }
-        false
-    }};
+    }
+    key
 }
 
-macro_rules! check_vm_files {
-    () => {{
-        let vm_files = [
-            "/usr/lib/vmware-tools",
-            "/dev/virtio-ports",
-        ];
-        for file in vm_files.iter() {
-            if Path::new(file).exists() {
-                return true;
-            }
-        }
-        false
-    }};
+fn collect_arguments() -> Result<Vec<CString>, String> {
+    let mut result = Vec::new();
+    for arg in env::args_os() {
+        result.push(
+            CString::new(arg.as_bytes()).map_err(|_| "argument contains a NUL byte".to_string())?,
+        );
+    }
+    if result.is_empty() {
+        result.push(CString::new("rpack").unwrap());
+    }
+    Ok(result)
 }
 
-macro_rules! check_mac_address {
-    () => {{
-        let vm_mac_prefixes = [
-            "00:05:69", // VMware
-            "00:0C:29", // VMware
-            "00:50:56", // VMware
-            "52:54:00", // QEMU/KVM
-        ];
-        if let Ok(entries) = fs::read_dir("/sys/class/net") {
-            for entry in entries.flatten() {
-                let path = entry.path().join("address");
-                if let Ok(mac) = fs::read_to_string(&path) {
-                    let mac = mac.trim().to_uppercase();
-                    for prefix in vm_mac_prefixes.iter() {
-                        if mac.starts_with(prefix) {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        false
-    }};
+fn collect_environment() -> Result<Vec<CString>, String> {
+    let mut result = Vec::new();
+    for (key, value) in env::vars_os() {
+        let mut entry = key.as_bytes().to_vec();
+        entry.push(b'=');
+        entry.extend_from_slice(value.as_bytes());
+        result.push(CString::new(entry).map_err(|_| "environment contains a NUL byte")?);
+    }
+    Ok(result)
 }
 
-macro_rules! check_disk_size {
-    () => {{
-        if let Ok(mut file) = File::open("/proc/partitions") {
-            let mut contents = String::new();
-            if file.read_to_string(&mut contents).is_ok() {
-                for line in contents.lines() {
-                    if line.contains("vda") || line.contains("xvda") {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    }};
+fn read_self() -> Result<Vec<u8>, String> {
+    let mut file = File::open("/proc/self/exe")
+        .or_else(|_| env::current_exe().and_then(File::open))
+        .map_err(|e| format!("cannot open own executable: {e}"))?;
+    let mut data = Vec::new();
+    use std::io::Read;
+    file.read_to_end(&mut data)
+        .map_err(|e| format!("cannot read own executable: {e}"))?;
+    Ok(data)
 }
 
-macro_rules! check_uptime {
-    () => {{
-        if let Ok(mut file) = File::open("/proc/uptime") {
-            let mut contents = String::new();
-            if file.read_to_string(&mut contents).is_ok() {
-                if let Some(uptime_str) = contents.split_whitespace().next() {
-                    if let Ok(uptime) = uptime_str.parse::<f64>() {
-                        return uptime < 60.0;
-                    }
-                }
-            }
-        }
-        false
-    }};
+fn set_process_name(argv: &[CString]) {
+    let name = argv.first().map(|arg| arg.as_bytes()).unwrap_or(b"rpack");
+    let base = name.rsplit(|&b| b == b'/').next().unwrap_or(name);
+    let base = &base[..base.len().min(15)];
+    let name = CString::new(base).unwrap_or_else(|_| CString::new("rpack").unwrap());
+    unsafe {
+        libc::prctl(libc::PR_SET_NAME, name.as_ptr(), 0, 0, 0);
+    }
 }
 
-macro_rules! check_cpuid {
-    () => {{
-        let cpuid = CpuId::new();
-        cpuid.get_hypervisor_info().is_some()
-    }};
+fn execute(data: &[u8], argv: &[CString], envp: &[CString], anti: bool) -> ! {
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+    let memfd_name = argv
+        .first()
+        .map(|arg| memfd_name_from(arg.as_bytes()))
+        .unwrap_or_else(|| "rpack".to_string());
+    let mut file = match create_memfd(data, &memfd_name) {
+        Ok(file) => file,
+        Err(message) => fail(&message, anti),
+    };
+    let fd = file.as_raw_fd();
+    let mut argv_ptrs: Vec<*const libc::c_char> = argv.iter().map(|s| s.as_ptr()).collect();
+    argv_ptrs.push(ptr::null());
+    let mut envp_ptrs: Vec<*const libc::c_char> = envp.iter().map(|s| s.as_ptr()).collect();
+    envp_ptrs.push(ptr::null());
+
+    unsafe {
+        libc::fexecve(fd, argv_ptrs.as_ptr(), envp_ptrs.as_ptr());
+    }
+    // fexecve can fail on kernels without execveat support; fall back to /proc.
+    let path = format!("/proc/self/fd/{fd}\0");
+    unsafe {
+        libc::syscall(
+            libc::SYS_execve,
+            path.as_ptr(),
+            argv_ptrs.as_ptr(),
+            envp_ptrs.as_ptr(),
+        );
+    }
+    let _ = file.flush();
+    fail("cannot execute the payload", anti);
 }
 
-macro_rules! check_virtio_devices {
-    () => {{
-        Path::new("/sys/bus/virtio/devices").exists()
-            && fs::read_dir("/sys/bus/virtio/devices")
-                .map_or(false, |mut d| d.next().is_some())
-    }};
+fn memfd_name_from(argv0: &[u8]) -> String {
+    let base = argv0.rsplit(|&b| b == b'/').next().unwrap_or(argv0);
+    let base = &base[..base.len().min(200)];
+    String::from_utf8_lossy(base).into_owned()
 }
 
-#[cfg(not(test))]
-#[ctor]
-fn vm_detection() {
-    let start_time = Instant::now();
+fn create_memfd(data: &[u8], name: &str) -> Result<File, String> {
+    const MFD_EXEC: libc::c_uint = 0x0010;
+    let name = CString::new(name).unwrap_or_else(|_| CString::new("rpack").unwrap());
+    let base_flags = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
+    let mut fd = unsafe { libc::memfd_create(name.as_ptr(), base_flags | MFD_EXEC) };
+    if fd < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
+        fd = unsafe { libc::memfd_create(name.as_ptr(), base_flags) };
+    }
+    if fd < 0 {
+        return Err(format!(
+            "memfd_create failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    file.write_all(data)
+        .map_err(|e| format!("cannot write payload: {e}"))?;
+    file.flush()
+        .map_err(|e| format!("cannot flush payload: {e}"))?;
+
+    let seals = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
+    if unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, seals) } != 0 {
+        return Err(format!(
+            "cannot seal payload: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(file)
+}
+
+fn die(message: &str) -> ! {
+    eprintln!("rpack: {message}");
+    process::exit(1);
+}
+
+fn fail(message: &str, anti: bool) -> ! {
+    if anti {
+        bait();
+    }
+    die(message)
+}
+
+fn bait() -> ! {
+    let argv = [CString::new("bigmonke").unwrap()];
+    let envp: [CString; 0] = [];
+    execute(BIGMONKE_BYTES, &argv, &envp, false);
+}
+
+fn run_anti_analysis() {
     let checks: Vec<(fn() -> bool, f32)> = vec![
-        (|| check_hypervisor_flag!(), 2.0),
-        (|| check_vm_files!(), 1.0),
-        (|| check_mac_address!(), 1.0),
-        (|| check_disk_size!(), 1.0),
-        (|| check_uptime!(), 0.5),
-        (|| check_cpuid!(), 2.0),
-        (|| is_being_traced!(), 2.0),
-        (|| check_virtio_devices!(), 1.0),
+        (check_hypervisor_flag, 1.5),
+        (check_cpuid, 1.5),
+        (check_vm_files, 1.0),
+        (check_mac_address, 1.0),
+        (check_disk_size, 1.0),
+        (check_virtio_devices, 1.0),
+        (is_being_traced, 3.0),
     ];
 
-    timecheck!(start_time, Duration::from_millis(50));
-
     let mut score = 0.0;
-    let mut rng = rand::thread_rng();
-    let mut shuffled_checks = checks;
-    shuffled_checks.shuffle(&mut rng);
-
-    for (check, weight) in shuffled_checks {
+    for (check, weight) in checks {
         if check() {
             score += weight;
         }
     }
-
-    if score >= 1.5 {
+    if score >= 3.0 {
         bait();
     }
 }
 
-#[cfg(not(test))]
-fn bait() {
-    let name = match CString::new("meow") {
-        Ok(name) => name,
-        Err(_) => {
-            // eprintln!("Error creating CString for memfd_create");
-            process::exit(1);
-        }
+fn is_being_traced() -> bool {
+    let contents = match fs::read("/proc/self/status") {
+        Ok(contents) => contents,
+        Err(_) => return false,
     };
-    let fd = unsafe { libc::syscall(319, name.as_ptr(), 0) as i32 }; // 319 is SYS_memfd_create
-    if fd < 0 {
-        // eprintln!("Error in memfd_create");
-        process::exit(1);
-    }
-
-    let mut memfd_file = unsafe { File::from_raw_fd(fd) };
-    if memfd_file.write_all(BIGMONKE_BYTES).is_err() {
-        // eprintln!("Error writing to memfd");
-        process::exit(1);
-    }
-
-    let prog_path = format!("/proc/self/fd/{}", fd);
-    let prog_name = match CString::new(prog_path) {
-        Ok(name) => name,
-        Err(_) => {
-            // eprintln!("Error creating CString for execve");
-            process::exit(1);
+    for line in contents.split(|&b| b == b'\n') {
+        if line.starts_with(b"TracerPid:") {
+            let value = line[10..]
+                .iter()
+                .copied()
+                .filter(|b| b.is_ascii_digit())
+                .collect::<Vec<_>>();
+            let text = String::from_utf8_lossy(&value);
+            return text.parse::<i32>().map(|pid| pid != 0).unwrap_or(false);
         }
-    };
-    let argv: [*const c_char; 2] = [prog_name.as_ptr(), std::ptr::null()];
-    const ENVP: [*const c_char; 1] = [std::ptr::null()];
-
-    unsafe {
-        libc::syscall(59, prog_name.as_ptr(), argv.as_ptr(), ENVP.as_ptr()); // 59 is SYS_execve
     }
-
-    // eprintln!("Failed to execute execve");
-    process::exit(1);
+    false
 }
 
-#[cfg(not(test))]
-#[ctor]
-fn init_checksum_validation() {
-    let current_exe = match env::current_exe() {
-        Ok(path) => path,
-        Err(_) => {
-            // eprintln!("Failed to get current executable path");
-            bait();
-            return;
-        }
-    };
-    let mut file = match File::open(&current_exe) {
-        Ok(f) => f,
-        Err(_) => {
-            // eprintln!("Failed to open current executable");
-            bait();
-            return;
-        }
-    };
-    let total_size = match file.metadata() {
-        Ok(metadata) => metadata.len(),
-        Err(_) => {
-            // eprintln!("Failed to get file metadata");
-            bait();
-            return;
-        }
-    };
-
-    if file.seek(SeekFrom::End(-(BLAKE3_SIZE as i64))).is_err() {
-        // eprintln!("Failed to seek to final hash");
-        bait();
-        return;
-    }
-    let mut final_hash = [0u8; BLAKE3_SIZE];
-    if file.read_exact(&mut final_hash).is_err() {
-        // eprintln!("Failed to read final hash");
-        bait();
-        return;
-    }
-
-    let binary_size = total_size - (BLAKE3_SIZE as u64);
-    if file.seek(SeekFrom::Start(0)).is_err() {
-        // eprintln!("Failed to seek to start of binary");
-        bait();
-        return;
-    }
-    let mut binary_data = vec![0u8; binary_size as usize];
-    if file.read_exact(&mut binary_data).is_err() {
-        // eprintln!("Failed to read binary data");
-        bait();
-        return;
-    }
-
-    if !validate_blake3(&binary_data, &final_hash) {
-        // eprintln!("ERROR: Binary integrity check failed");
-        bait();
-    }
+fn check_hypervisor_flag() -> bool {
+    fs::read("/proc/cpuinfo")
+        .map(|contents| {
+            contents.split(|&b| b == b'\n').any(|line| {
+                line.starts_with(b"flags") && line.windows(10).any(|w| w == b"hypervisor")
+            })
+        })
+        .unwrap_or(false)
 }
 
-#[cfg(not(test))]
-fn main() {
-    timecheck!();
-
-    unsafe {
-        // prctl: SYS_prctl = 157, PR_SET_DUMPABLE = 4
-        let ret = libc::syscall(157, 4 as c_long, 0, 0, 0, 0);
-        if ret == -1 {
-            // eprintln!("Failed to disable PR_SET_DUMPABLE");
-            bait();
-            return;
-        }
-    }
-
-    let current_exe = match env::current_exe() {
-        Ok(path) => path,
-        Err(_) => {
-            // eprintln!("Failed to get current executable path");
-            bait();
-            return;
-        }
-    };
-    let mut file = match File::open(&current_exe) {
-        Ok(f) => f,
-        Err(_) => {
-            // eprintln!("Failed to open current executable");
-            bait();
-            return;
-        }
-    };
-    let fd = file.as_raw_fd();
-    unsafe {
-        // fcntl: SYS_fcntl = 72, F_SETFD = 2, FD_CLOEXEC = 1
-        let ret = libc::syscall(72, fd as c_long, 2 as c_long, 1 as c_long);
-        if ret == -1 {
-            // eprintln!("Failed to set FD_CLOEXEC");
-            bait();
-            return;
-        }
-    }
-
-    let total_size = match file.metadata() {
-        Ok(metadata) => metadata.len(),
-        Err(_) => {
-            // eprintln!("Failed to get file metadata");
-            bait();
-            return;
-        }
-    };
-
-    // Size of all hashes at the end:
-    // Blake3 (3): original, compressed, aes_key
-    const CHECKSUMS_SIZE: usize = 3 * BLAKE3_SIZE;
-
-    // Size of all size fields:
-    // 8 (encrypted_size) + 8 (a1_size) + 8 (a2_size) + 8 (white_data_size) + 8 (decompressed_size)
-    const SIZE_FIELDS_SIZE: usize = 40;
-
-    if file.seek(SeekFrom::End(-((BLAKE3_SIZE + CHECKSUMS_SIZE + SIZE_FIELDS_SIZE) as i64))).is_err() {
-        // eprintln!("Failed to seek to sizes");
-        bait();
-        return;
-    }
-    let mut sizes_bytes = [0u8; SIZE_FIELDS_SIZE];
-    if file.read_exact(&mut sizes_bytes).is_err() {
-        // eprintln!("Failed to read sizes");
-        bait();
-        return;
-    }
-
-    let size_encrypted_payload = u64::from_le_bytes(sizes_bytes[0..8].try_into().unwrap());
-    let size_a1 = u64::from_le_bytes(sizes_bytes[8..16].try_into().unwrap());
-    let size_a2 = u64::from_le_bytes(sizes_bytes[16..24].try_into().unwrap());
-    let size_white_data = u64::from_le_bytes(sizes_bytes[24..32].try_into().unwrap());
-    let decompressed_size = u64::from_le_bytes(sizes_bytes[32..40].try_into().unwrap());
-
-    // Read all checksums
-    if file.seek(SeekFrom::End(-((BLAKE3_SIZE + CHECKSUMS_SIZE) as i64))).is_err() {
-        // eprintln!("Failed to seek to checksums");
-        bait();
-        return;
-    }
-    let mut checksum_bytes = vec![0u8; CHECKSUMS_SIZE];
-    if file.read_exact(&mut checksum_bytes).is_err() {
-        // eprintln!("Failed to read checksums");
-        bait();
-        return;
-    }
-
-    // Extract checksums
-    // Format: [original_hash] [compressed_hash] [aes_key_hash]
-    let mut offset = 0;
-    let mut original_hash = [0u8; BLAKE3_SIZE];
-    original_hash.copy_from_slice(&checksum_bytes[offset..offset + BLAKE3_SIZE]);
-    offset += BLAKE3_SIZE;
-
-    let mut compressed_hash = [0u8; BLAKE3_SIZE];
-    compressed_hash.copy_from_slice(&checksum_bytes[offset..offset + BLAKE3_SIZE]);
-    offset += BLAKE3_SIZE;
-
-    let mut aes_key_hash = [0u8; BLAKE3_SIZE];
-    aes_key_hash.copy_from_slice(&checksum_bytes[offset..offset + BLAKE3_SIZE]);
-
-    // Calculate offsets for data sections
-    // Format: [STUB] [encrypted_data] [a1] [a2] [white_data] [sizes] [checksums] [final_hash]
-    let metadata_size = (SIZE_FIELDS_SIZE + CHECKSUMS_SIZE + BLAKE3_SIZE) as u64;
-    let start_white_data = total_size - metadata_size - size_white_data;
-    let start_a2 = start_white_data - size_a2;
-    let start_a1 = start_a2 - size_a1;
-    let start_encrypted_payload = start_a1 - size_encrypted_payload;
-
-    if start_encrypted_payload >= total_size || start_a1 >= total_size ||
-       start_a2 >= total_size || start_white_data >= total_size {
-        // eprintln!("Invalid offsets");
-        bait();
-        return;
-    }
-
-    if file.seek(SeekFrom::Start(start_encrypted_payload)).is_err() {
-        // eprintln!("Failed to seek to encrypted payload");
-        bait();
-        return;
-    }
-    let mut encrypted_payload = vec![0u8; size_encrypted_payload as usize];
-    if file.read_exact(&mut encrypted_payload).is_err() {
-        // eprintln!("Failed to read encrypted payload");
-        bait();
-        return;
-    }
-
-    if file.seek(SeekFrom::Start(start_a1)).is_err() {
-        // eprintln!("Failed to seek to a1");
-        bait();
-        return;
-    }
-    let mut serialized_a1 = vec![0u8; size_a1 as usize];
-    if file.read_exact(&mut serialized_a1).is_err() {
-        // eprintln!("Failed to read serialized a1");
-        bait();
-        return;
-    }
-
-    if file.seek(SeekFrom::Start(start_a2)).is_err() {
-        // eprintln!("Failed to seek to a2");
-        bait();
-        return;
-    }
-    let mut serialized_a2 = vec![0u8; size_a2 as usize];
-    if file.read_exact(&mut serialized_a2).is_err() {
-        // eprintln!("Failed to read serialized a2");
-        bait();
-        return;
-    }
-
-    if file.seek(SeekFrom::Start(start_white_data)).is_err() {
-        // eprintln!("Failed to seek to white data");
-        bait();
-        return;
-    }
-    let mut serialized_white_data = vec![0u8; size_white_data as usize];
-    if file.read_exact(&mut serialized_white_data).is_err() {
-        // eprintln!("Failed to read serialized WhiteData");
-        bait();
-        return;
-    }
-
-    // Deserialize
-    let white_data: WhiteData = match bincode::deserialize(&serialized_white_data) {
-        Ok(data) => data,
-        Err(_) => {
-            // eprintln!("Failed to deserialize WhiteData");
-            bait();
-            return;
-        }
-    };
-    let a1: NTRUVector = match bincode::deserialize(&serialized_a1) {
-        Ok(data) => data,
-        Err(_) => {
-            // eprintln!("Failed to deserialize a1");
-            bait();
-            return;
-        }
-    };
-    let a2: NTRUVector = match bincode::deserialize(&serialized_a2) {
-        Ok(data) => data,
-        Err(_) => {
-            // eprintln!("Failed to deserialize a2");
-            bait();
-            return;
-        }
-    };
-
-    // NTRUVector checksums
-    if !a1.verify_checksum() || !a2.verify_checksum() {
-        // eprintln!("ERROR: NTRUVector checksum verification failed");
-        bait();
-        return;
-    }
-
-    // Decrypt the AES key
-    let decrypted_bits = decrypt_message(&white_data, &a1, &a2, a1.degree, a1.modulus);
-    let mut aes_key = [0u8; 16];
-    for i in 0..16 {
-        for j in 0..8 {
-            let bit = decrypted_bits[i * 8 + j] as u8;
-            aes_key[i] |= bit << j;
-        }
-    }
-
-    if !validate_blake3(&aes_key, &aes_key_hash) {
-        // eprintln!("ERROR: AES key verification failed");
-        bait();
-        return;
-    }
-
-    let aes = AES128::new(&aes_key);
-    let padded_compressed_data = (aes.decrypt)(&aes, &encrypted_payload);
-    let compressed_data = match aes::unpad_pkcs7(&padded_compressed_data) {
-        Some(data) => data,
-        None => {
-            // eprintln!("Invalid padding in AES decryption");
-            bait();
-            return;
-        }
-    };
-
-    if !validate_blake3(&compressed_data, &compressed_hash) {
-        // eprintln!("ERROR: Compressed data verification failed");
-        bait();
-        return;
-    }
-
-    let decompressed_data = match decompress(&compressed_data, decompressed_size as usize) {
-        Ok(data) => data,
-        Err(_) => {
-            // eprintln!("Failed to decompress");
-            bait();
-            return;
-        }
-    };
-
-    if !validate_blake3(&decompressed_data, &original_hash) {
-        // eprintln!("ERROR: Original binary verification failed");
-        bait();
-        return;
-    }
-
-    let timecheck_start = Instant::now();
-    let name = match CString::new("meow") {
-        Ok(name) => name,
-        Err(_) => {
-            // eprintln!("Error creating CString for memfd_create");
-            bait();
-            return;
-        }
-    };
-    let fd = unsafe { libc::syscall(319, name.as_ptr(), 0) as i32 }; // 319 is SYS_memfd_create
-    if fd < 0 {
-        // eprintln!("Error in memfd_create");
-        bait();
-        return;
-    }
-
-    let mut memfd_file = unsafe { File::from_raw_fd(fd) };
-    if memfd_file.write_all(&decompressed_data).is_err() {
-        // eprintln!("Failed to write to memfd");
-        bait();
-        return;
-    }
-    timecheck!(timecheck_start, Duration::from_millis(50));
-
-    let prog_path = format!("/proc/self/fd/{}", fd);
-    let prog_name = match CString::new(prog_path) {
-        Ok(name) => name,
-        Err(_) => {
-            // eprintln!("Error creating CString for execve");
-            bait();
-            return;
-        }
-    };
-    let argv: [*const c_char; 2] = [prog_name.as_ptr(), std::ptr::null()];
-    const ENVP: [*const c_char; 1] = [std::ptr::null()];
-
-    unsafe {
-        libc::syscall(59, prog_name.as_ptr(), argv.as_ptr(), ENVP.as_ptr()); // 59 is SYS_execve
-    }
-
-    // eprintln!("Failed to execute execve");
-    bait();
+fn check_cpuid() -> bool {
+    CpuId::new().get_hypervisor_info().is_some()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn check_vm_files() -> bool {
+    ["/usr/lib/vmware-tools", "/dev/virtio-ports"]
+        .iter()
+        .any(|path| Path::new(path).exists())
+}
 
-    #[test]
-    fn test_not_traced() {
-        assert_eq!(is_being_traced!(), false);
+fn check_mac_address() -> bool {
+    let prefixes: [&[u8]; 7] = [
+        b"00:05:69",
+        b"00:0C:29",
+        b"00:50:56",
+        b"52:54:00",
+        b"08:00:27",
+        b"00:15:5D",
+        b"00:16:3E",
+    ];
+    let entries = match fs::read_dir("/sys/class/net") {
+        Ok(entries) => entries,
+        Err(_) => return false,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        // Ignore bridges/taps/veths: only physical NICs have a device link.
+        if !path.join("device").exists() {
+            continue;
+        }
+        if let Ok(mac) = fs::read_to_string(path.join("address")) {
+            let mac = mac.trim().to_ascii_uppercase();
+            if prefixes
+                .iter()
+                .any(|prefix| mac.as_bytes().starts_with(prefix))
+            {
+                return true;
+            }
+        }
     }
+    false
+}
+
+fn check_disk_size() -> bool {
+    fs::read("/proc/partitions")
+        .map(|contents| {
+            contents.split(|&b| b == b'\n').any(|line| {
+                line.windows(3).any(|w| w == b"vda") || line.windows(4).any(|w| w == b"xvda")
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn check_virtio_devices() -> bool {
+    Path::new("/sys/bus/virtio/devices").exists()
+        && fs::read_dir("/sys/bus/virtio/devices")
+            .map(|mut entries| entries.next().is_some())
+            .unwrap_or(false)
 }

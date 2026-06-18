@@ -2,7 +2,13 @@ use crate::lattice::{Array1i64, NTRUVector};
 use rand::prelude::*;
 use rand_distr::Normal;
 
-pub fn encrypt_func(m_bits: &Array1i64, pka: &NTRUVector, pkb: &NTRUVector, degree: usize, modulus: i64) -> (NTRUVector, NTRUVector) {
+pub fn encrypt_func(
+    m_bits: &Array1i64,
+    pka: &NTRUVector,
+    pkb: &NTRUVector,
+    degree: usize,
+    modulus: i64,
+) -> (NTRUVector, NTRUVector) {
     let mut rng = rand::thread_rng();
     let normal = Normal::new(0.0, 1.0).unwrap();
     let mut u = NTRUVector::new(degree, modulus, false);
@@ -10,11 +16,14 @@ pub fn encrypt_func(m_bits: &Array1i64, pka: &NTRUVector, pkb: &NTRUVector, degr
     let mut e2 = NTRUVector::new(degree, modulus, false);
 
     for i in 0..degree {
-        u.vector[i] = normal.sample(&mut rng) as i64;
-        e1.vector[i] = 2 * (normal.sample(&mut rng) as i64);
-        e2.vector[i] = 2 * (normal.sample(&mut rng) as i64);
+        let u_sample: f64 = normal.sample(&mut rng);
+        let e1_sample: f64 = normal.sample(&mut rng);
+        let e2_sample: f64 = normal.sample(&mut rng);
+        u.vector[i] = u_sample.round() as i64;
+        e1.vector[i] = 2 * e1_sample.round() as i64;
+        e2.vector[i] = 2 * e2_sample.round() as i64;
     }
-    
+
     // Update checksums after modifying the vectors
     u.update_checksum();
     e1.update_checksum();

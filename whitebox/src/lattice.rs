@@ -1,6 +1,6 @@
-use numpy::ndarray::Array1;
+use ndarray::Array1;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use serde::{Serialize, Deserialize};
 
 pub type Array1i64 = Array1<i64>;
 
@@ -17,7 +17,7 @@ impl NTRUVector {
     pub fn new(degree: usize, modulus: i64, ntt: bool) -> Self {
         let vector = Array1::zeros(degree);
         let checksum = checksum::compute_crt_checksum(&vector.to_vec());
-        
+
         NTRUVector {
             vector,
             degree,
@@ -40,7 +40,10 @@ impl NTRUVector {
 
     pub fn add(&self, other: &NTRUVector) -> Self {
         let mut res = NTRUVector::new(self.degree, self.modulus, self.ntt);
-        res.vector = self.vector.iter().zip(other.vector.iter())
+        res.vector = self
+            .vector
+            .iter()
+            .zip(other.vector.iter())
             .map(|(s, o)| (s + (o % self.modulus)).rem_euclid(self.modulus))
             .collect();
         res.update_checksum();
@@ -50,7 +53,10 @@ impl NTRUVector {
     pub fn mul(&self, other: &NTRUVector) -> Self {
         let mut res = NTRUVector::new(self.degree, self.modulus, self.ntt);
         if self.ntt {
-            res.vector = self.vector.iter().zip(other.vector.iter())
+            res.vector = self
+                .vector
+                .iter()
+                .zip(other.vector.iter())
                 .map(|(s, o)| (s * o).rem_euclid(self.modulus))
                 .collect();
         } else {
@@ -58,10 +64,12 @@ impl NTRUVector {
                 for j in 0..self.degree {
                     let d = i + j;
                     if d < self.degree {
-                        res.vector[d] = (res.vector[d] + self.vector[i] * other.vector[j]).rem_euclid(self.modulus);
+                        res.vector[d] = (res.vector[d] + self.vector[i] * other.vector[j])
+                            .rem_euclid(self.modulus);
                     } else {
                         let d_mod = d % self.degree;
-                        res.vector[d_mod] = (res.vector[d_mod] - self.vector[i] * other.vector[j]).rem_euclid(self.modulus);
+                        res.vector[d_mod] = (res.vector[d_mod] - self.vector[i] * other.vector[j])
+                            .rem_euclid(self.modulus);
                     }
                 }
             }

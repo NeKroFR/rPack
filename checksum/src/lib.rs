@@ -13,9 +13,25 @@ pub fn validate_blake3(data: &[u8], expected: &[u8; 32]) -> bool {
     computed == *expected
 }
 
+/// Derive a 32-byte MAC key from a secret (e.g. the payload AES key).
+pub fn derive_mac_key(secret: &[u8]) -> [u8; 32] {
+    blake3::derive_key("rPack payload MAC v1", secret)
+}
+
+/// Keyed BLAKE3 MAC.
+pub fn compute_keyed_blake3(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
+    *blake3::keyed_hash(key, data).as_bytes()
+}
+
+/// Validate a keyed BLAKE3 MAC.
+pub fn validate_keyed_blake3(key: &[u8; 32], data: &[u8], expected: &[u8; 32]) -> bool {
+    compute_keyed_blake3(key, data) == *expected
+}
+
 /// CRT-specific checksum for vector verification using Blake3
 pub fn compute_crt_checksum(values: &[i64]) -> [u8; 32] {
-    let bytes: Vec<u8> = values.iter()
+    let bytes: Vec<u8> = values
+        .iter()
         .flat_map(|&x| x.to_le_bytes().to_vec())
         .collect();
     compute_blake3(&bytes)
@@ -25,7 +41,7 @@ pub fn compute_crt_checksum(values: &[i64]) -> [u8; 32] {
 pub fn rolling_checksum(data: &[u8], window_size: usize) -> Vec<[u8; 32]> {
     let mut checksums = Vec::new();
     for i in 0..data.len().saturating_sub(window_size) + 1 {
-        let window = &data[i..i+window_size.min(data.len() - i)];
+        let window = &data[i..i + window_size.min(data.len() - i)];
         checksums.push(compute_blake3(window));
     }
     checksums
@@ -33,7 +49,8 @@ pub fn rolling_checksum(data: &[u8], window_size: usize) -> Vec<[u8; 32]> {
 
 /// Verify a sequence of values using Blake3
 pub fn integer_sequence_checksum(values: &[i64]) -> [u8; 32] {
-    let bytes: Vec<u8> = values.iter()
+    let bytes: Vec<u8> = values
+        .iter()
         .flat_map(|&x| x.to_le_bytes().to_vec())
         .collect();
     compute_blake3(&bytes)
@@ -43,11 +60,11 @@ pub fn integer_sequence_checksum(values: &[i64]) -> [u8; 32] {
 pub fn verify_crt_operation(original: i64, base: &[i64], expected_crt: &[i64]) -> bool {
     let crt_values = goto_crt(original, base);
     let reconstructed = goback_crt(&crt_values, base);
-    
+
     // Also verify with Blake3 hash
     let orig_hash = compute_blake3(&original.to_le_bytes());
     let reconst_hash = compute_blake3(&reconstructed.to_le_bytes());
-    
+
     crt_values == expected_crt && reconstructed == original && orig_hash == reconst_hash
 }
 
@@ -99,7 +116,6 @@ pub fn hash_to_hex(hash: &[u8; 32]) -> String {
         .join("")
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,10 +124,9 @@ mod tests {
     fn test_compute_blake3() {
         let empty_data = b"";
         let empty_hash = [
-            0xaf, 0x13, 0x49, 0xb9, 0xf5, 0xf9, 0xa1, 0xa6,
-            0xa0, 0x40, 0x4d, 0xea, 0x36, 0xdc, 0xc9, 0x49,
-            0x9b, 0xcb, 0x25, 0xc9, 0xad, 0xc1, 0x12, 0xb7,
-            0xcc, 0x9a, 0x93, 0xca, 0xe4, 0x1f, 0x32, 0x62,
+            0xaf, 0x13, 0x49, 0xb9, 0xf5, 0xf9, 0xa1, 0xa6, 0xa0, 0x40, 0x4d, 0xea, 0x36, 0xdc,
+            0xc9, 0x49, 0x9b, 0xcb, 0x25, 0xc9, 0xad, 0xc1, 0x12, 0xb7, 0xcc, 0x9a, 0x93, 0xca,
+            0xe4, 0x1f, 0x32, 0x62,
         ];
         assert_eq!(compute_blake3(empty_data), empty_hash);
 
@@ -136,7 +151,9 @@ mod tests {
     #[test]
     fn test_integer_sequence_checksum() {
         let values = [1, 2, 3];
-        let expected_bytes = &[1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0];
+        let expected_bytes = &[
+            1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0,
+        ];
         let expected_hash = compute_blake3(expected_bytes);
         assert_eq!(integer_sequence_checksum(&values), expected_hash);
         assert_eq!(compute_crt_checksum(&values), expected_hash);

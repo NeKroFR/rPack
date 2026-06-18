@@ -1,0 +1,10 @@
+rPack includes a Rust port of BVWhiteBox.
+
+BVWhiteBox
+Copyright (c) 2021 Lucas Barthélémy & Quarkslab
+Licensed under the Apache License, Version 2.0.
+https://github.com/quarkslab/BVWhiteBox
+
+The NTT routines in whitebox/src/create_wb.rs are derived from Project Nayuki's
+number-theoretic transform code:
+https://www.nayuki.io/page/number-theoretic-transform-integer-dft

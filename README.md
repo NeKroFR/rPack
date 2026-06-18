@@ -1,39 +1,91 @@
 # rPack
 
-rPack is an ELF packer written in Rust.
+rPack is a Linux x86-64 ELF packer written in Rust.
 
 ## Features
 
-- **Compression**: Uses lz4 for efficient compression of the input binary.
-- **Encryption**: Encrypts the compressed binary with AES-128 CBC.
-- **Whitebox Cryptography**: Encrypt the AES key using a lattice based whitebox ([BVWhiteBox](https://github.com/quarkslab/BVWhiteBox)).
-- **Anti-Debugging**: Uses multiple anti-debugging techniques such as `ptrace` or `prctl`
-- **Anti-VM**: Uses multiple method to detect if the binary is runned in a virtualized environment.
-- **Integrity Checks**: Uses blake3 to perform multiple checksums.
+- **Compression**: LZ4 compression of the input binary.
+- **Encryption**: AES-128-CBC encryption of the compressed payload with a random IV.
+- **Whitebox key transport**: the AES key is encrypted with a lattice-based whitebox
+  (a Rust port of [BVWhiteBox](https://github.com/quarkslab/BVWhiteBox)).
+- **Integrity**: keyed BLAKE3 MACs for the payload plus an unkeyed self-hash for
+  accidental-corruption detection.
+- **Runtime execution**: the packed stub decrypts the payload in memory, writes it to a
+  sealed memfd, and executes it with the original arguments and environment.
+- **Optional anti-analysis**: anti-VM and anti-debug checks are opt-in with `--anti-vm`.
 
 ## Building
 
-To build rPack you need to use [Cargo](https://doc.rust-lang.org/cargo/getting-started/installation.html) :
+Requirements: Linux x86-64, Rust/Cargo, a C compiler (`cc`), and `strip` (optional).
+Build from the repository root:
 
 ```sh
-git clone git@github.com:NeKroFR/rPack.git
-cd rPack/rpack
-cargo build 
+cargo build --release --locked
 ```
-This command will build all crates in the workspace, including the stub and rpack binaries. The `rpack` binary (the packer) will be located at `target/debug/rpack`.
-The build process uses a custom `build.rs` script to compile and strip the stub binary, embedding it into the packer.
+
+The packer is at `target/release/rpack`.
+
+If `strip` is unavailable the stub is embedded unstripped. The build does not require
+Python: the whitebox crate uses `ndarray` directly.
 
 ## Usage
 
 ```sh
-./target/debug/rpack <input_binary> <output_packed_binary>
+./target/release/rpack [--anti-vm] [--quiet] <input_binary> <output_packed_binary>
 ```
 
-- `<input_binary>`: Path to the ELF binary you want to pack (e.g., `/bin/ls`).
-- `<output_packed_binary>`: Path where the packed binary will be saved (e.g., `ls.packed`).
+- `<input_binary>`: a 64-bit x86-64 ELF executable or PIE.
+- `<output_packed_binary>`: where to write the packed executable.
+- `--anti-vm`: enable anti-VM/anti-debug checks in the generated runtime (off by default).
+- `--quiet`: suppress progress output.
 
-The command then would be:
+Example:
 
 ```sh
-./target/debug/rpack /bin/ls ls.packed
+./target/release/rpack /bin/ls ls.packed
+./ls.packed -la
 ```
+
+## Format
+
+The output is the stub executable followed by:
+
+1. AES-128-CBC ciphertext of the compressed payload (IV + padded ciphertext)
+2. bincode-serialized whitebox ciphertext `a1`
+3. bincode-serialized whitebox ciphertext `a2`
+4. bincode-serialized whitebox decryption data
+5. five little-endian `u64` sizes
+6. four BLAKE3 values (original MAC, compressed MAC, AES-key hash, sizes MAC)
+7. a 16-byte footer (`RPACK001`, version, flags, reserved)
+8. a final BLAKE3 self-hash over everything above
+
+All multi-byte fields are little-endian. The format version is currently `2`.
+
+## Security model and limitations
+
+- The whitebox is a *public decryption* construction: anyone who has a packed binary can
+  run its decryptor. It raises the cost of extracting the payload, but it is not a
+  cryptographic guarantee of confidentiality. Do not treat packed binaries as secret.
+- The final self-hash detects accidental corruption. It is unkeyed and can be recomputed
+  by anyone who modifies the file. The payload MACs are keyed with a key derived from the
+  AES key; they prevent payload substitution without that key, but that key is recoverable
+  from the packed file by design.
+- Only Linux x86-64 (`ELFCLASS64`, `EM_X86_64`, `ET_EXEC`/`ET_DYN`) is supported.
+- The stub needs read access to its own executable (`/proc/self/exe`) and Linux
+  `/proc`/`memfd_create`. Execute-only installs (`0111`) are not supported.
+- The packed program runs with the same arguments, environment, working directory,
+  standard streams, and exit status as the original. Its `argv[0]` is preserved.
+- A packed binary is roughly 9.5 MB larger than the original because the whitebox
+  lookup tables are embedded. Packing is not streamed; inputs up to 2 GiB are accepted and use memory
+  proportional to their size.
+
+## Tests
+
+```sh
+cargo test --release --locked
+./tests/integration.sh
+```
+
+The integration test packs a probe program, checks that arguments and environment are
+preserved, verifies the exit status, rejects non-ELF and already-packed inputs, and
+repeats packing to catch intermittent key-generation failures.

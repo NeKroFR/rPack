@@ -1,142 +1,491 @@
 use std::env;
-use std::fs::File;
-use std::io::{Read, Write};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process;
+
 use aes::AES128;
-use lz4_flex::compress;
-use whitebox::{create_whitebox, encrypt_func};
-use checksum::{compute_blake3, hash_to_hex};
-use ndarray::Array1;
 use bincode;
+use checksum::{compute_blake3, compute_keyed_blake3, derive_mac_key, hash_to_hex};
+use lz4_flex::compress;
+use ndarray::Array1;
+use whitebox::{create_whitebox, decrypt_message, encrypt_func};
 
-const STUB_DATA: &[u8] = include_bytes!("../../target/stub.bin");
+const STUB_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/stub.bin"));
 
-fn validate_elf(data: &[u8]) -> bool {
-    data.len() >= 4 && &data[0..4] == b"\x7FELF"
+const MAGIC: &[u8; 8] = b"RPACK001";
+const FORMAT_VERSION: u16 = 2;
+const FLAG_ANTI_VM: u16 = 1;
+const HASH_SIZE: usize = 32;
+const FOOTER_SIZE: usize = 16;
+const MAX_KEY_ATTEMPTS: usize = 25;
+const MAX_DECOMPRESSED: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_WHITEBOX_ATTEMPTS: usize = 3;
+
+struct Options {
+    input: PathBuf,
+    output: PathBuf,
+    anti_vm: bool,
+    quiet: bool,
 }
 
 fn main() {
-    let args: Vec<String> = env::args().collect();
-    if args.len() != 3 {
-        eprintln!("Usage: {} <input_binary> <output_packed_binary>", args[0]);
-        std::process::exit(1);
+    let options = match parse_args() {
+        Ok(Some(options)) => options,
+        Ok(None) => return,
+        Err(message) => {
+            eprintln!("rpack: {message}");
+            process::exit(1);
+        }
+    };
+    if let Err(message) = run(&options) {
+        eprintln!("rpack: {message}");
+        process::exit(1);
     }
-    let input_path = &args[1];
-    let output_path = &args[2];
+}
 
-    let mut input_file = File::open(input_path).expect("Failed to open input binary");
-    let mut input_data = Vec::new();
-    input_file.read_to_end(&mut input_data).expect("Failed to read input binary");
+fn parse_args() -> Result<Option<Options>, String> {
+    let mut positional = Vec::new();
+    let mut anti_vm = false;
+    let mut quiet = false;
+    let mut literal = false;
+    let mut args = env::args_os().skip(1);
 
-    if  !validate_elf(&input_data) {
-        eprintln!("Error: Input file is not a valid ELF binary");
-        std::process::exit(1);
+    for arg in args.by_ref() {
+        if !literal {
+            let text = arg.to_string_lossy();
+            match text.as_ref() {
+                "--" => {
+                    literal = true;
+                    continue;
+                }
+                "-h" | "--help" => {
+                    print_usage();
+                    return Ok(None);
+                }
+                "-V" | "--version" => {
+                    println!("rpack {}", env!("CARGO_PKG_VERSION"));
+                    return Ok(None);
+                }
+                "-q" | "--quiet" => {
+                    quiet = true;
+                    continue;
+                }
+                "--anti-vm" => {
+                    anti_vm = true;
+                    continue;
+                }
+                value if value.starts_with('-') && value.len() > 1 => {
+                    return Err(format!("unknown option: {value}"));
+                }
+                _ => {}
+            }
+        }
+        positional.push(PathBuf::from(arg));
     }
 
-    if input_data.len() < 100 {
-        eprintln!("Warning: Input file is very small, ensuring minimum size");
-        // Pad to ensure minimum size
-        while input_data.len() < 100 {
-            input_data.push(0);
+    if positional.len() != 2 {
+        return Err(
+            "usage: rpack [--anti-vm] [--quiet] <input_binary> <output_packed_binary>".into(),
+        );
+    }
+
+    Ok(Some(Options {
+        input: positional.remove(0),
+        output: positional.remove(0),
+        anti_vm,
+        quiet,
+    }))
+}
+
+fn print_usage() {
+    println!(
+        "rpack {}\n\
+         \n\
+         Usage: rpack [OPTIONS] <input_binary> <output_packed_binary>\n\
+         \n\
+         Options:\n\
+           --anti-vm   Enable anti-VM checks in the packed runtime\n\
+           -q, --quiet Suppress progress messages\n\
+           -h, --help  Print this help\n\
+           -V, --version  Print the version",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+fn run(options: &Options) -> Result<(), String> {
+    let metadata = fs::metadata(&options.input)
+        .map_err(|e| format!("cannot stat {}: {e}", options.input.display()))?;
+    if !metadata.file_type().is_file() {
+        return Err("input must be a regular file".into());
+    }
+    if metadata.len() > MAX_DECOMPRESSED {
+        return Err("input is larger than the 2 GiB limit".into());
+    }
+    let input_mode = metadata.permissions().mode();
+
+    let input_data = fs::read(&options.input)
+        .map_err(|e| format!("cannot read {}: {e}", options.input.display()))?;
+
+    validate_elf(&input_data)?;
+
+    if is_packed(&input_data) {
+        return Err("input is already an rPack binary".into());
+    }
+
+    let status = |message: &str| {
+        if !options.quiet {
+            eprintln!("[*] {message}");
+        }
+    };
+
+    status("generating white-box data");
+    let mut white_data = None;
+    let mut public_data = None;
+    let mut key_material = None;
+
+    for _ in 0..MAX_WHITEBOX_ATTEMPTS {
+        let (public, white) = create_whitebox();
+        let mut message_bits = vec![0i64; public.degree];
+
+        for _ in 0..MAX_KEY_ATTEMPTS {
+            let key = AES128::generate_key();
+            for (i, bit) in key_bits(&key).into_iter().enumerate() {
+                message_bits[i] = bit;
+            }
+            let message = Array1::from_vec(message_bits.clone());
+            let (a1, a2) = encrypt_func(
+                &message,
+                &public.pka,
+                &public.pkb,
+                public.degree,
+                public.modulus,
+            );
+            let recovered = decrypt_message(&white, &a1, &a2, public.degree, public.modulus);
+            if bits_to_key(recovered.as_slice().unwrap()) == key {
+                white_data = Some(white);
+                public_data = Some(public);
+                key_material = Some((key, a1, a2));
+                break;
+            }
+        }
+
+        if key_material.is_some() {
+            break;
         }
     }
 
-    println!("[*] Computing original binary checksum...");
-    let original_hash = compute_blake3(&input_data);
-    
-    println!("[*] Generating white-box data...");
-    let (pub_enc_data, white_data) = create_whitebox();
+    let (key, a1, a2) = key_material.ok_or("could not generate a verifiable white-box key")?;
+    let white = white_data.unwrap();
+    let _public = public_data.unwrap();
 
-    println!("[*] Generating AES key...");
-    let aes_key = AES128::generate_key();
-    let aes_key_hash = compute_blake3(&aes_key);
-
-    let aes_key_bits: Vec<i64> = aes_key.iter()
-        .flat_map(|&byte| (0..8).map(move |i| ((byte >> i) & 1) as i64))
-        .collect();
-    let mut message_padded = vec![0i64; pub_enc_data.degree];
-    message_padded[0..128].copy_from_slice(&aes_key_bits);
-    let message_array = Array1::from_vec(message_padded);
-
-    println!("[*] Encrypting AES key with white-box...");
-    let (a1, a2) = encrypt_func(&message_array, &pub_enc_data.pka, &pub_enc_data.pkb, pub_enc_data.degree, pub_enc_data.modulus);
-
-    // Serialize whitebox data and encrypted key
-    let serialized_white_data = bincode::serialize(&white_data).expect("Failed to serialize WhiteData");
-    let serialized_a1 = bincode::serialize(&a1).expect("Failed to serialize a1");
-    let serialized_a2 = bincode::serialize(&a2).expect("Failed to serialize a2");
-
-    println!("[*] Compressing input binary...");
+    status("encrypting payload");
     let compressed_data = compress(&input_data);
-    
-    println!("[*] Computing compressed data checksum...");
-    let compressed_hash = compute_blake3(&compressed_data);
+    let mac_key = derive_mac_key(&key);
+    let original_mac = compute_keyed_blake3(&mac_key, &input_data);
+    let compressed_mac = compute_keyed_blake3(&mac_key, &compressed_data);
+    let aes_key_hash = compute_blake3(&key);
 
-    println!("[*] Encrypting compressed data...");
-    let aes = AES128::new(&aes_key);
-    let padded_data = aes::pad_pkcs7(&compressed_data, 16);
-    let encrypted_data = (aes.encrypt)(&aes, &padded_data);
+    let aes = AES128::new(&key);
+    let encrypted_data = aes.encrypt_cbc(&compressed_data);
     let encrypted_size = encrypted_data.len() as u64;
     let decompressed_size = input_data.len() as u64;
 
-    println!("[*] Generating the packed binary...");
+    let serialized_a1 = bincode::serialize(&a1).map_err(|e| format!("serialize a1: {e}"))?;
+    let serialized_a2 = bincode::serialize(&a2).map_err(|e| format!("serialize a2: {e}"))?;
+    let serialized_white =
+        bincode::serialize(&white).map_err(|e| format!("serialize white-box data: {e}"))?;
+
+    status("packing");
     let mut packed_data = STUB_DATA.to_vec();
-    
-    // Organize data sections consistently
-    // Format: [STUB] [encrypted_data] [a1] [a2] [white_data] [sizes] [checksums] [final_checksum]
     packed_data.extend_from_slice(&encrypted_data);
     packed_data.extend_from_slice(&serialized_a1);
     packed_data.extend_from_slice(&serialized_a2);
-    packed_data.extend_from_slice(&serialized_white_data);
-    
-    // Add size fields
-    packed_data.extend_from_slice(&encrypted_size.to_le_bytes());
-    packed_data.extend_from_slice(&(serialized_a1.len() as u64).to_le_bytes());
-    packed_data.extend_from_slice(&(serialized_a2.len() as u64).to_le_bytes());
-    packed_data.extend_from_slice(&(serialized_white_data.len() as u64).to_le_bytes());
-    packed_data.extend_from_slice(&decompressed_size.to_le_bytes());
-    
-    // Add checksums - now with Blake3 only
-    packed_data.extend_from_slice(&original_hash);
-    packed_data.extend_from_slice(&compressed_hash);
+    packed_data.extend_from_slice(&serialized_white);
+
+    let mut sizes = Vec::with_capacity(40);
+    sizes.extend_from_slice(&encrypted_size.to_le_bytes());
+    sizes.extend_from_slice(&(serialized_a1.len() as u64).to_le_bytes());
+    sizes.extend_from_slice(&(serialized_a2.len() as u64).to_le_bytes());
+    sizes.extend_from_slice(&(serialized_white.len() as u64).to_le_bytes());
+    sizes.extend_from_slice(&decompressed_size.to_le_bytes());
+    let sizes_mac = compute_keyed_blake3(&mac_key, &sizes);
+    packed_data.extend_from_slice(&sizes);
+
+    packed_data.extend_from_slice(&original_mac);
+    packed_data.extend_from_slice(&compressed_mac);
     packed_data.extend_from_slice(&aes_key_hash);
-    
-    // Compute final checksum for the entire packed binary (except this checksum itself)
+    packed_data.extend_from_slice(&sizes_mac);
+
+    packed_data.extend_from_slice(MAGIC);
+    packed_data.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    let flags = if options.anti_vm { FLAG_ANTI_VM } else { 0 };
+    packed_data.extend_from_slice(&flags.to_le_bytes());
+    packed_data.extend_from_slice(&0u32.to_le_bytes());
+
     let final_hash = compute_blake3(&packed_data);
     packed_data.extend_from_slice(&final_hash);
 
-    // Ensure minimum size for the packed binary
-    if packed_data.len() < 1024 {
-        eprintln!("Warning: Packed binary is small, ensuring minimum size");
-        while packed_data.len() < 1024 {
-            packed_data.push(0); // Padding to ensure minimum size
-        }
+    let mode = ((input_mode & 0o777) | 0o100) & !current_umask();
+    write_output(&options.output, &packed_data, mode)?;
+
+    if !options.quiet {
+        eprintln!("[*] packed binary created at {}", options.output.display());
+        eprintln!("[*] original size: {decompressed_size} bytes");
+        eprintln!("[*] packed size:   {} bytes", packed_data.len());
+        eprintln!("[*] final checksum: {}", hash_to_hex(&final_hash));
+    }
+    Ok(())
+}
+
+fn current_umask() -> u32 {
+    unsafe {
+        let mask = libc::umask(0);
+        libc::umask(mask);
+        mask as u32
+    }
+}
+
+fn write_output(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
+    let directory = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if path.file_name().is_none() {
+        return Err(format!("invalid output path: {}", path.display()));
     }
 
-    let mut output_file = File::create(output_path).expect("Failed to create output file");
-    output_file.write_all(&packed_data).expect("Failed to write packed binary");
+    let mut last_error = None;
+    for _ in 0..32 {
+        let temp = directory.join(format!(".rpack-{:016x}.tmp", rand::random::<u64>()));
+        let mut file = match OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_error = Some(e);
+                continue;
+            }
+            Err(e) => return Err(format!("cannot create temporary output: {e}")),
+        };
 
-    let mut permissions = output_file.metadata().expect("Failed to get metadata").permissions();
-    permissions.set_mode(0o755); // rwxr-xr-x
-    std::fs::set_permissions(output_path, permissions).expect("Failed to set permissions");
+        let result = (|| -> std::io::Result<()> {
+            file.write_all(data)?;
+            file.sync_all()?;
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
+            drop(file);
+            fs::rename(&temp, path)
+        })();
 
-    println!("Packed binary created at {}", output_path);
-    println!("Original checksum: {}", hash_to_hex(&original_hash));
-    println!("Final checksum: {}", hash_to_hex(&final_hash));
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        return result.map_err(|e| format!("cannot write {}: {e}", path.display()));
+    }
+
+    Err(format!(
+        "cannot create temporary output: {}",
+        last_error
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "too many collisions".to_string())
+    ))
+}
+
+fn key_bits(key: &[u8; 16]) -> Vec<i64> {
+    key.iter()
+        .flat_map(|byte| (0..8).map(move |i| ((byte >> i) & 1) as i64))
+        .collect()
+}
+
+fn bits_to_key(bits: &[i64]) -> [u8; 16] {
+    let mut key = [0u8; 16];
+    for (i, slot) in key.iter_mut().enumerate() {
+        for j in 0..8 {
+            *slot |= ((bits[i * 8 + j].rem_euclid(2)) as u8) << j;
+        }
+    }
+    key
+}
+
+fn is_packed(data: &[u8]) -> bool {
+    if data.len() < HASH_SIZE + FOOTER_SIZE {
+        return false;
+    }
+    let start = data.len() - HASH_SIZE - FOOTER_SIZE;
+    &data[start..start + 8] == MAGIC
+}
+
+fn validate_elf(data: &[u8]) -> Result<(), String> {
+    if data.len() < 64 {
+        return Err("input is too small to be an ELF64 executable".into());
+    }
+    if &data[0..4] != b"\x7fELF" {
+        return Err("input is not an ELF binary".into());
+    }
+    if data[4] != 2 {
+        return Err("only 64-bit ELF binaries are supported".into());
+    }
+    if data[5] != 1 {
+        return Err("only little-endian ELF binaries are supported".into());
+    }
+    if data[6] != 1 {
+        return Err("unsupported ELF version".into());
+    }
+
+    let e_type = read_u16(data, 16)?;
+    if e_type != 2 && e_type != 3 {
+        return Err("only executable or PIE ELF binaries are supported".into());
+    }
+    let e_machine = read_u16(data, 18)?;
+    if e_machine != 62 {
+        return Err("only x86-64 ELF binaries are supported".into());
+    }
+    if read_u32(data, 20)? != 1 {
+        return Err("unsupported ELF header version".into());
+    }
+    let e_entry = read_u64(data, 24)?;
+    if e_entry == 0 {
+        return Err("shared libraries are not supported".into());
+    }
+
+    let phoff = read_u64(data, 32)?;
+    let phentsize = read_u16(data, 54)? as u64;
+    let phnum = read_u16(data, 56)? as u64;
+    if phnum == 0 || phentsize < 56 {
+        return Err("ELF binary has no usable program header table".into());
+    }
+    let end = phoff
+        .checked_add(phnum.checked_mul(phentsize).ok_or("ELF header overflow")?)
+        .ok_or("ELF header overflow")?;
+    if end > data.len() as u64 {
+        return Err("ELF program header table is truncated".into());
+    }
+
+    let mut loadable = false;
+    let mut dynamic = None;
+    for i in 0..phnum {
+        let offset = (phoff + i * phentsize) as usize;
+        if offset + 56 > data.len() {
+            return Err("ELF program header is truncated".into());
+        }
+        match read_u32(data, offset)? {
+            1 => {
+                let file_offset = read_u64(data, offset + 8)?;
+                let file_size = read_u64(data, offset + 32)?;
+                let mem_size = read_u64(data, offset + 40)?;
+                if file_size > mem_size {
+                    return Err("ELF segment file size exceeds memory size".into());
+                }
+                if file_size > 0 {
+                    let end = file_offset
+                        .checked_add(file_size)
+                        .ok_or("ELF segment offset overflow")?;
+                    if end > data.len() as u64 {
+                        return Err("ELF segment is truncated".into());
+                    }
+                    loadable = true;
+                }
+            }
+            2 => dynamic = Some((read_u64(data, offset + 8)?, read_u64(data, offset + 32)?)),
+            _ => {}
+        }
+    }
+    if !loadable {
+        return Err("ELF binary has no loadable segment".into());
+    }
+
+    if e_type == 3 {
+        if let Some((offset, size)) = dynamic {
+            if !has_df_1_pie(data, offset, size)? {
+                return Err("shared libraries are not supported".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn has_df_1_pie(data: &[u8], offset: u64, size: u64) -> Result<bool, String> {
+    let start = usize::try_from(offset).map_err(|_| "ELF dynamic section is too large")?;
+    let length = usize::try_from(size).map_err(|_| "ELF dynamic section is too large")?;
+    let end = start
+        .checked_add(length)
+        .ok_or("ELF dynamic section overflow")?;
+    if end > data.len() {
+        return Err("ELF dynamic section is truncated".into());
+    }
+    let mut pos = start;
+    while pos + 16 <= end {
+        let tag = read_u64(data, pos)?;
+        if tag == 0 {
+            break;
+        }
+        let value = read_u64(data, pos + 8)?;
+        if tag == 0x6fff_fffb && value & 0x0800_0000 != 0 {
+            return Ok(true);
+        }
+        pos += 16;
+    }
+    Ok(false)
+}
+
+fn read_u16(data: &[u8], offset: usize) -> Result<u16, String> {
+    data.get(offset..offset + 2)
+        .map(|b| u16::from_le_bytes(b.try_into().unwrap()))
+        .ok_or_else(|| "truncated ELF header".into())
+}
+
+fn read_u32(data: &[u8], offset: usize) -> Result<u32, String> {
+    data.get(offset..offset + 4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .ok_or_else(|| "truncated ELF header".into())
+}
+
+fn read_u64(data: &[u8], offset: usize) -> Result<u64, String> {
+    data.get(offset..offset + 8)
+        .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+        .ok_or_else(|| "truncated ELF header".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_validate_elf_valid() {
-        assert!(validate_elf(b"\x7FELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00"));
+    fn fake_elf(e_type: u16, machine: u16) -> Vec<u8> {
+        let mut data = vec![0u8; 64 + 56];
+        data[0..4].copy_from_slice(b"\x7fELF");
+        data[4] = 2;
+        data[5] = 1;
+        data[6] = 1;
+        data[16..18].copy_from_slice(&e_type.to_le_bytes());
+        data[18..20].copy_from_slice(&machine.to_le_bytes());
+        data[20..24].copy_from_slice(&1u32.to_le_bytes());
+        data[24..32].copy_from_slice(&0x400000u64.to_le_bytes());
+        data[32..40].copy_from_slice(&64u64.to_le_bytes());
+        data[54..56].copy_from_slice(&56u16.to_le_bytes());
+        data[56..58].copy_from_slice(&1u16.to_le_bytes());
+        data[64..68].copy_from_slice(&1u32.to_le_bytes());
+        data[64 + 32..64 + 40].copy_from_slice(&16u64.to_le_bytes());
+        data[64 + 40..64 + 48].copy_from_slice(&16u64.to_le_bytes());
+        data
     }
 
     #[test]
-    fn test_validate_elf_invalid() {
-        assert!(!validate_elf(b"Not an ELF file"));
-        assert!(!validate_elf(b"\x7FEL"));
+    fn accepts_executable_elf() {
+        assert!(validate_elf(&fake_elf(2, 62)).is_ok());
+        assert!(validate_elf(&fake_elf(3, 62)).is_ok());
+    }
+
+    #[test]
+    fn rejects_non_elf_and_wrong_arch() {
+        assert!(validate_elf(b"Not an ELF file").is_err());
+        assert!(validate_elf(&fake_elf(1, 62)).is_err());
+        assert!(validate_elf(&fake_elf(2, 183)).is_err());
+    }
+
+    #[test]
+    fn rejects_already_packed_magic() {
+        let mut data = vec![0u8; HASH_SIZE + FOOTER_SIZE];
+        let start = data.len() - HASH_SIZE - FOOTER_SIZE;
+        data[start..start + 8].copy_from_slice(MAGIC);
+        assert!(is_packed(&data));
     }
 }

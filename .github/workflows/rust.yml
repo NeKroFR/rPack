@@ -1,26 +1,31 @@
 name: Rust
 
-on: [push]
+on:
+  push:
+  pull_request:
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build-and-upload:
-
+  build-and-test:
     runs-on: ubuntu-latest
-    defaults:
-        run:
-            working-directory: ./
     steps:
-    - uses: actions/checkout@v4
-    - name: Build
-      run: cargo build --verbose
-    - name: Run tests
-      run: cargo test --verbose
-    - name: Upload rPack executable
-      uses: actions/upload-artifact@v4
-      with:
-        name: rpack
-        path: |
-          target/debug/rpack
+      - uses: actions/checkout@v4
+      - name: Build
+        run: cargo build --release --locked --verbose
+      - name: Verify static stub
+        run: |
+          stub=$(find target/release/build/rpack -name stub.bin | head -1)
+          file "$stub"
+          ! readelf -l "$stub" | grep -q INTERP
+          ! readelf -d "$stub" | grep -q NEEDED
+      - name: Run tests
+        run: cargo test --release --locked --verbose
+      - name: End-to-end integration
+        run: ./tests/integration.sh
+      - name: Upload rpack executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: rpack
+          path: target/release/rpack

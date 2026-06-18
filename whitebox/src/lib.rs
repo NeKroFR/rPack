@@ -1,13 +1,13 @@
-pub mod lattice;
 pub mod create_wb;
-pub mod encrypt;
 pub mod decrypt;
+pub mod encrypt;
+pub mod lattice;
 
-pub use crate::lattice::{PubEncData, WhiteData, NTRUVector};
 pub use crate::decrypt::decrypt_message;
 pub use crate::encrypt::encrypt_func;
+pub use crate::lattice::{NTRUVector, PubEncData, WhiteData};
 
-use numpy::ndarray::Array1;
+use ndarray::Array1;
 
 /// Creates a whitebox configuration, generating public encryption data and whitebox data.
 ///
@@ -35,19 +35,32 @@ pub fn encrypt_message(message: &str, pub_enc_data: &PubEncData) -> (NTRUVector,
     let mut message_bits_vec = Vec::new();
     for byte in message_bytes {
         for i in 0..8 {
-            message_bits_vec.push((byte >> (7 - i)) & 1);
+            message_bits_vec.push((byte >> i) & 1);
         }
     }
-    let message_bits = Array1::from_vec(message_bits_vec.iter().map(|&x| x as i64).collect::<Vec<i64>>());
+    let message_bits = Array1::from_vec(
+        message_bits_vec
+            .iter()
+            .map(|&x| x as i64)
+            .collect::<Vec<i64>>(),
+    );
 
     if message_bits.len() > pub_enc_data.degree {
         panic!("Error: Message too long for encryption.");
     }
 
     let mut message_padded = Array1::zeros(pub_enc_data.degree);
-    message_padded.slice_mut(numpy::ndarray::s![..message_bits.len()]).assign(&message_bits);
+    message_padded
+        .slice_mut(ndarray::s![..message_bits.len()])
+        .assign(&message_bits);
 
-    encrypt_func(&message_padded, &pub_enc_data.pka, &pub_enc_data.pkb, pub_enc_data.degree, pub_enc_data.modulus)
+    encrypt_func(
+        &message_padded,
+        &pub_enc_data.pka,
+        &pub_enc_data.pkb,
+        pub_enc_data.degree,
+        pub_enc_data.modulus,
+    )
 }
 
 /// Decrypts a ciphertext using the provided whitebox data.
@@ -61,10 +74,21 @@ pub fn encrypt_message(message: &str, pub_enc_data: &PubEncData) -> (NTRUVector,
 ///
 /// # Returns
 /// The decrypted message as a string.
-pub fn decrypt_to_text(white_data: &WhiteData, a1: &NTRUVector, a2: &NTRUVector, degree: usize, modulus: i64) -> String {
+pub fn decrypt_to_text(
+    white_data: &WhiteData,
+    a1: &NTRUVector,
+    a2: &NTRUVector,
+    degree: usize,
+    modulus: i64,
+) -> String {
     let decrypted_message = decrypt_message(white_data, a1, a2, degree, modulus);
-    let decrypted_message_str = decrypted_message.iter().map(|&x| x.to_string()).collect::<String>();
+    let decrypted_message_str = decrypted_message
+        .iter()
+        .map(|&x| x.to_string())
+        .collect::<String>();
     binary_to_text(decrypted_message_str)
+        .trim_end_matches('\0')
+        .to_string()
 }
 
 /// Converts a binary string to its ASCII text representation.
@@ -77,7 +101,11 @@ pub fn decrypt_to_text(white_data: &WhiteData, a1: &NTRUVector, a2: &NTRUVector,
 pub fn binary_to_text(binary_str: String) -> String {
     let mut binary_str_mut = binary_str;
     if binary_str_mut.len() % 8 != 0 {
-        binary_str_mut = format!("{:0<width$}", binary_str_mut, width = binary_str_mut.len() + (8 - binary_str_mut.len() % 8));
+        binary_str_mut = format!(
+            "{:0<width$}",
+            binary_str_mut,
+            width = binary_str_mut.len() + (8 - binary_str_mut.len() % 8)
+        );
     }
 
     let binary_values: Vec<&str> = (0..binary_str_mut.len())
@@ -85,13 +113,93 @@ pub fn binary_to_text(binary_str: String) -> String {
         .map(|i| &binary_str_mut[i..i + 8])
         .collect();
 
-    let ascii_chars: Vec<char> = binary_values
-        .iter()
-        .filter_map(|bv| {
-            let val = u8::from_str_radix(bv, 2).unwrap_or(0);
-            Some(val as char)
-        })
-        .collect();
+    let ascii_chars: Vec<char> =
+        binary_values
+            .iter()
+            .filter_map(|bv| {
+                let val = bv.bytes().enumerate().fold(0u8, |acc, (i, bit)| {
+                    if bit == b'1' {
+                        acc | (1u8 << i)
+                    } else {
+                        acc
+                    }
+                });
+                Some(val as char)
+            })
+            .collect();
 
     ascii_chars.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::Array1;
+
+    fn key_bits(key: &[u8; 16]) -> Vec<i64> {
+        key.iter()
+            .flat_map(|byte| (0..8).map(move |i| ((byte >> i) & 1) as i64))
+            .collect()
+    }
+
+    fn bits_to_key(bits: &Array1<i64>) -> [u8; 16] {
+        let mut key = [0u8; 16];
+        for (i, slot) in key.iter_mut().enumerate() {
+            for j in 0..8 {
+                *slot |= (bits[i * 8 + j].rem_euclid(2) as u8) << j;
+            }
+        }
+        key
+    }
+
+    #[test]
+    fn encrypt_decrypt_verifies_with_retry() {
+        for _ in 0..2 {
+            let (public, white) = create_whitebox();
+            let mut verified = false;
+            for _ in 0..25 {
+                let key: [u8; 16] = rand::random();
+                let mut message = vec![0i64; public.degree];
+                for (i, bit) in key_bits(&key).into_iter().enumerate() {
+                    message[i] = bit;
+                }
+                let message = Array1::from_vec(message);
+                let (a1, a2) = encrypt_func(
+                    &message,
+                    &public.pka,
+                    &public.pkb,
+                    public.degree,
+                    public.modulus,
+                );
+                let recovered = decrypt_message(&white, &a1, &a2, public.degree, public.modulus);
+                if bits_to_key(&recovered) == key {
+                    verified = true;
+                    break;
+                }
+            }
+            assert!(verified, "no verifiable key after 25 attempts");
+        }
+    }
+
+    #[test]
+    fn text_roundtrip() {
+        let (public, white) = create_whitebox();
+        let mut decoded = None;
+        for _ in 0..50 {
+            let (a1, a2) = encrypt_message("Hello, rPack!", &public);
+            let text = decrypt_to_text(&white, &a1, &a2, public.degree, public.modulus);
+            if text == "Hello, rPack!" {
+                decoded = Some(text);
+                break;
+            }
+        }
+        assert_eq!(decoded.as_deref(), Some("Hello, rPack!"));
+    }
+
+    #[test]
+    fn binary_text_is_little_endian() {
+        assert_eq!(binary_to_text("10000000".to_string()), "\u{1}");
+        assert_eq!(binary_to_text("01000000".to_string()), "\u{2}");
+        assert_eq!(binary_to_text("11000000".to_string()), "\u{3}");
+    }
 }

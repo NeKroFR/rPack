@@ -7,7 +7,6 @@ use std::ops::Neg;
 impl NTRUVector {
     pub fn goto_ntt(&mut self, root: i64) {
         if self.ntt {
-            println!("This vector is already ntt");
             return;
         }
         let n = self.degree;
@@ -52,7 +51,6 @@ impl NTRUVector {
 
     pub fn goback_ntt(&mut self, unroot: i64, ninv: i64) {
         if !self.ntt {
-            println!("This vector is not ntt");
             return;
         }
         self.ntt = false;
@@ -124,7 +122,7 @@ fn bit_reverse(x: usize, bits: usize) -> usize {
 }
 
 fn goto_crt(x: i64, base: &[i64]) -> Vec<i64> {
-    let crt_values = base.iter().map(|&b| x.rem_euclid(b)).collect();    
+    let crt_values = base.iter().map(|&b| x.rem_euclid(b)).collect();
     crt_values
 }
 
@@ -163,16 +161,22 @@ fn key_gen(degree: usize, q: i64) -> (NTRUVector, NTRUVector, NTRUVector) {
         let sample_pkb: f64 = rng.sample(normal);
         pkb.vector[i] = 2 * sample_pkb.round() as i64;
     }
-    
+
     sk.update_checksum();
     pka.update_checksum();
     pkb.update_checksum();
-    
+
     pkb = -(pkb.add(&pka.mul(&sk)));
     (pka, pkb, sk)
 }
 
-fn encrypt(m: &[i64], pka: &NTRUVector, pkb: &NTRUVector, degree: usize, modulus: i64) -> (NTRUVector, NTRUVector) {
+fn encrypt(
+    m: &[i64],
+    pka: &NTRUVector,
+    pkb: &NTRUVector,
+    degree: usize,
+    modulus: i64,
+) -> (NTRUVector, NTRUVector) {
     let mut rng = rand::thread_rng();
     let normal = Normal::new(0.0, 1.0).unwrap();
     let mut u = NTRUVector::new(degree, modulus, false);
@@ -186,29 +190,34 @@ fn encrypt(m: &[i64], pka: &NTRUVector, pkb: &NTRUVector, degree: usize, modulus
         let sample_e2: f64 = rng.sample(normal);
         e2.vector[i] = 2 * sample_e2.round() as i64;
     }
-    
+
     u.update_checksum();
     e1.update_checksum();
     e2.update_checksum();
-    
+
     let mut tmp = NTRUVector::new(degree, modulus, false);
     for i in 0..degree {
         tmp.vector[i] = m[i];
     }
     tmp.update_checksum();
-    
+
     let a1 = pka.mul(&u).add(&e1);
     let a2 = pkb.mul(&u).add(&e2).add(&tmp);
     (a1, a2)
 }
 
-fn print_progress(m: usize, n: usize, step: usize) {
-    if m % step == 0 {
-        println!("{:.1}%", m as f64 * 100.0 / n as f64);
-    }
-}
-
-fn prepare_first_box_mm3(sk: &NTRUVector, a1_r: &NTRUVector, a2_r: &NTRUVector, a1_ma: &NTRUVector, a2_ma: &NTRUVector, root: i64, _unroot: i64, _ninv: i64, beta: &[i64], k: usize) -> HashMap<String, Vec<Vec<i64>>> {
+fn prepare_first_box_mm3(
+    sk: &NTRUVector,
+    a1_r: &NTRUVector,
+    a2_r: &NTRUVector,
+    a1_ma: &NTRUVector,
+    a2_ma: &NTRUVector,
+    root: i64,
+    _unroot: i64,
+    _ninv: i64,
+    beta: &[i64],
+    k: usize,
+) -> HashMap<String, Vec<Vec<i64>>> {
     let mut rot = a2_r.add(&a1_r.mul(sk));
     let mut mask = a2_ma.add(&a1_ma.mul(sk)).neg();
     let mut tmp_sk = sk.mul(&rot);
@@ -223,7 +232,6 @@ fn prepare_first_box_mm3(sk: &NTRUVector, a1_r: &NTRUVector, a2_r: &NTRUVector, 
     let n_inv_m = goto_crt(n_inv, beta);
     let mut fb = HashMap::new();
     for dim in 0..tmp_sk.degree {
-        print_progress(dim, tmp_sk.degree, 64);
         let key = format!("fb_dim_{}", dim);
         let mut table = vec![vec![0; 32]; 32];
         let s = goto_crt(tmp_sk.vector[dim], beta);
@@ -245,11 +253,22 @@ fn prepare_first_box_mm3(sk: &NTRUVector, a1_r: &NTRUVector, a2_r: &NTRUVector, 
         }
         fb.insert(key, table);
     }
-    print_progress(tmp_sk.degree, tmp_sk.degree, 64);
     fb
 }
 
-fn prepare_second_box_mm3(sk: &NTRUVector, a1_r: &NTRUVector, a2_r: &NTRUVector, a1_ma: &NTRUVector, a2_ma: &NTRUVector, root: i64, _unroot: i64, _ninv: i64, beta: &[i64], beta_p: &[i64], k: usize) -> HashMap<String, Vec<Vec<i64>>> {
+fn prepare_second_box_mm3(
+    sk: &NTRUVector,
+    a1_r: &NTRUVector,
+    a2_r: &NTRUVector,
+    a1_ma: &NTRUVector,
+    a2_ma: &NTRUVector,
+    root: i64,
+    _unroot: i64,
+    _ninv: i64,
+    beta: &[i64],
+    beta_p: &[i64],
+    k: usize,
+) -> HashMap<String, Vec<Vec<i64>>> {
     let mut rot = a2_r.add(&a1_r.mul(sk));
     let mut mask = a2_ma.add(&a1_ma.mul(sk)).neg();
     let mut tmp_sk = sk.mul(&rot);
@@ -264,7 +283,6 @@ fn prepare_second_box_mm3(sk: &NTRUVector, a1_r: &NTRUVector, a2_r: &NTRUVector,
     let m_inv_m_p = goto_crt(m_inv, beta_p);
     let mut sb = HashMap::new();
     for dim in 0..tmp_sk.degree {
-        print_progress(dim, tmp_sk.degree, 64);
         let key = format!("sb_dim_{}", dim);
         let mut table = vec![vec![0; 32]; 32];
         let s = goto_crt(tmp_sk.vector[dim], beta_p);
@@ -277,7 +295,8 @@ fn prepare_second_box_mm3(sk: &NTRUVector, a1_r: &NTRUVector, a2_r: &NTRUVector,
                 let b = goto_crt(l as i64, beta_p);
                 let mut val = 0;
                 for i in 0..k {
-                    let part = (a[i] * s[i] + b[i] * r[i] + r[i] * mask_crt[i]).rem_euclid(beta_p[i]);
+                    let part =
+                        (a[i] * s[i] + b[i] * r[i] + r[i] * mask_crt[i]).rem_euclid(beta_p[i]);
                     val += (part * m_inv_m_p[i]).rem_euclid(beta_p[i]) << (5 * i);
                 }
                 table[j][l] = val;
@@ -285,11 +304,21 @@ fn prepare_second_box_mm3(sk: &NTRUVector, a1_r: &NTRUVector, a2_r: &NTRUVector,
         }
         sb.insert(key, table);
     }
-    print_progress(tmp_sk.degree, tmp_sk.degree, 64);
     sb
 }
 
-fn prepare_first_box_mm2(sk: &NTRUVector, a1_o: &NTRUVector, a2_o: &NTRUVector, a1_z: &NTRUVector, a2_z: &NTRUVector, root: i64, _unroot: i64, _ninv: i64, beta: &[i64], k: usize) -> HashMap<String, Vec<Vec<i64>>> {
+fn prepare_first_box_mm2(
+    sk: &NTRUVector,
+    a1_o: &NTRUVector,
+    a2_o: &NTRUVector,
+    a1_z: &NTRUVector,
+    a2_z: &NTRUVector,
+    root: i64,
+    _unroot: i64,
+    _ninv: i64,
+    beta: &[i64],
+    k: usize,
+) -> HashMap<String, Vec<Vec<i64>>> {
     let mut one = a2_o.add(&a1_o.mul(sk));
     let mut zero = a2_z.add(&a1_z.mul(sk)).neg();
     let mut tmp_sk = sk.mul(&one);
@@ -304,7 +333,6 @@ fn prepare_first_box_mm2(sk: &NTRUVector, a1_o: &NTRUVector, a2_o: &NTRUVector, 
     let n_inv_m = goto_crt(n_inv, beta);
     let mut fb = HashMap::new();
     for dim in 0..tmp_sk.degree {
-        print_progress(dim, tmp_sk.degree, 64);
         let key = format!("fb_dim_{}", dim);
         let mut table = vec![vec![0; 32]; 32];
         let s = goto_crt(tmp_sk.vector[dim], beta);
@@ -317,7 +345,8 @@ fn prepare_first_box_mm2(sk: &NTRUVector, a1_o: &NTRUVector, a2_o: &NTRUVector, 
                 let b = goto_crt(l as i64, beta);
                 let mut val = 0;
                 for i in 0..k {
-                    let part = (a[i] * s[i] + b[i] * o[i] + a[i] * _sz[i] + b[i] * z[i]).rem_euclid(beta[i]);
+                    let part = (a[i] * s[i] + b[i] * o[i] + a[i] * _sz[i] + b[i] * z[i])
+                        .rem_euclid(beta[i]);
                     let neg_n_inv_m = (-n_inv_m[i]).rem_euclid(beta[i]);
                     val += (part * neg_n_inv_m).rem_euclid(beta[i]) << (5 * i);
                 }
@@ -326,11 +355,22 @@ fn prepare_first_box_mm2(sk: &NTRUVector, a1_o: &NTRUVector, a2_o: &NTRUVector, 
         }
         fb.insert(key, table);
     }
-    print_progress(tmp_sk.degree, tmp_sk.degree, 64);
     fb
 }
 
-fn prepare_second_box_mm2(sk: &NTRUVector, a1_o: &NTRUVector, a2_o: &NTRUVector, a1_z: &NTRUVector, a2_z: &NTRUVector, root: i64, _unroot: i64, _ninv: i64, beta: &[i64], beta_p: &[i64], k: usize) -> HashMap<String, Vec<Vec<i64>>> {
+fn prepare_second_box_mm2(
+    sk: &NTRUVector,
+    a1_o: &NTRUVector,
+    a2_o: &NTRUVector,
+    a1_z: &NTRUVector,
+    a2_z: &NTRUVector,
+    root: i64,
+    _unroot: i64,
+    _ninv: i64,
+    beta: &[i64],
+    beta_p: &[i64],
+    k: usize,
+) -> HashMap<String, Vec<Vec<i64>>> {
     let mut one = a2_o.add(&a1_o.mul(sk));
     let mut zero = a2_z.add(&a1_z.mul(sk)).neg();
     let mut tmp_sk = sk.mul(&one);
@@ -345,7 +385,6 @@ fn prepare_second_box_mm2(sk: &NTRUVector, a1_o: &NTRUVector, a2_o: &NTRUVector,
     let m_inv_m_p = goto_crt(m_inv, beta_p);
     let mut sb = HashMap::new();
     for dim in 0..tmp_sk.degree {
-        print_progress(dim, tmp_sk.degree, 64);
         let key = format!("sb_dim_{}", dim);
         let mut table = vec![vec![0; 32]; 32];
         let s = goto_crt(tmp_sk.vector[dim], beta_p);
@@ -358,7 +397,8 @@ fn prepare_second_box_mm2(sk: &NTRUVector, a1_o: &NTRUVector, a2_o: &NTRUVector,
                 let b = goto_crt(l as i64, beta_p);
                 let mut val = 0;
                 for i in 0..k {
-                    let part = (a[i] * s[i] + b[i] * o[i] + a[i] * _sz[i] + b[i] * z[i]).rem_euclid(beta_p[i]);
+                    let part = (a[i] * s[i] + b[i] * o[i] + a[i] * _sz[i] + b[i] * z[i])
+                        .rem_euclid(beta_p[i]);
                     val += (part * m_inv_m_p[i]).rem_euclid(beta_p[i]) << (5 * i);
                 }
                 table[j][l] = val;
@@ -366,11 +406,17 @@ fn prepare_second_box_mm2(sk: &NTRUVector, a1_o: &NTRUVector, a2_o: &NTRUVector,
         }
         sb.insert(key, table);
     }
-    print_progress(tmp_sk.degree, tmp_sk.degree, 64);
     sb
 }
 
-fn prepare_first_box_mm(sk: &mut NTRUVector, root: i64, _unroot: i64, _ninv: i64, beta: &[i64], k: usize) -> HashMap<String, Vec<Vec<i64>>> {
+fn prepare_first_box_mm(
+    sk: &mut NTRUVector,
+    root: i64,
+    _unroot: i64,
+    _ninv: i64,
+    beta: &[i64],
+    k: usize,
+) -> HashMap<String, Vec<Vec<i64>>> {
     sk.goto_ntt(root);
     let m: i64 = beta.iter().product();
     let n = sk.modulus;
@@ -378,7 +424,6 @@ fn prepare_first_box_mm(sk: &mut NTRUVector, root: i64, _unroot: i64, _ninv: i64
     let n_inv_m = goto_crt(n_inv, beta);
     let mut fb = HashMap::new();
     for dim in 0..sk.degree {
-        print_progress(dim, sk.degree, 64);
         let key = format!("fb_dim_{}", dim);
         let mut table = vec![vec![0; 32]; 32];
         let s = goto_crt(sk.vector[dim], beta);
@@ -397,12 +442,19 @@ fn prepare_first_box_mm(sk: &mut NTRUVector, root: i64, _unroot: i64, _ninv: i64
         }
         fb.insert(key, table);
     }
-    print_progress(sk.degree, sk.degree, 64);
     sk.goback_ntt(_unroot, _ninv);
     fb
 }
 
-fn prepare_second_box_mm(sk: &mut NTRUVector, root: i64, _unroot: i64, _ninv: i64, beta: &[i64], beta_p: &[i64], k: usize) -> HashMap<String, Vec<Vec<i64>>> {
+fn prepare_second_box_mm(
+    sk: &mut NTRUVector,
+    root: i64,
+    _unroot: i64,
+    _ninv: i64,
+    beta: &[i64],
+    beta_p: &[i64],
+    k: usize,
+) -> HashMap<String, Vec<Vec<i64>>> {
     sk.goto_ntt(root);
     let m: i64 = beta.iter().product();
     let m_p: i64 = beta_p.iter().product();
@@ -410,7 +462,6 @@ fn prepare_second_box_mm(sk: &mut NTRUVector, root: i64, _unroot: i64, _ninv: i6
     let m_inv_m_p = goto_crt(m_inv, beta_p);
     let mut sb = HashMap::new();
     for dim in 0..sk.degree {
-        print_progress(dim, sk.degree, 64);
         let key = format!("sb_dim_{}", dim);
         let mut table = vec![vec![0; 32]; 32];
         let s = goto_crt(sk.vector[dim], beta_p);
@@ -428,7 +479,6 @@ fn prepare_second_box_mm(sk: &mut NTRUVector, root: i64, _unroot: i64, _ninv: i6
         }
         sb.insert(key, table);
     }
-    print_progress(sk.degree, sk.degree, 64);
     sk.goback_ntt(_unroot, _ninv);
     sb
 }
@@ -484,7 +534,14 @@ fn find_primitive_root(degree: usize, totient: i64, modulus: i64) -> i64 {
     pow(gen, totient / degree as i64, modulus)
 }
 
-pub fn generate_whitebox_data(degree: usize, modulus: i64, beta: &[i64], beta_p: &[i64], k: usize, chal: u8) -> (PubEncData, WhiteData) {
+pub fn generate_whitebox_data(
+    degree: usize,
+    modulus: i64,
+    beta: &[i64],
+    beta_p: &[i64],
+    k: usize,
+    chal: u8,
+) -> (PubEncData, WhiteData) {
     let (pka, pkb, sk) = key_gen(degree, modulus);
     let mut rng = rand::thread_rng();
 
@@ -511,24 +568,25 @@ pub fn generate_whitebox_data(degree: usize, modulus: i64, beta: &[i64], beta_p:
 
     let (fb, sb) = match chal {
         0 => {
-            println!("prepare_first_box_MM");
             let fb = prepare_first_box_mm(&mut sk.clone(), root, unroot, ninv, beta, k);
-            println!("prepare_second_box_MM");
             let sb = prepare_second_box_mm(&mut sk.clone(), root, unroot, ninv, beta, beta_p, k);
             (fb, sb)
         }
         1 => {
-            println!("prepare_first_box_MM2");
-            let fb = prepare_first_box_mm2(&sk, &a1_o, &a2_o, &a1_z, &a2_z, root, unroot, ninv, beta, k);
-            println!("prepare_second_box_MM2");
-            let sb = prepare_second_box_mm2(&sk, &a1_o, &a2_o, &a1_z, &a2_z, root, unroot, ninv, beta, beta_p, k);
+            let fb =
+                prepare_first_box_mm2(&sk, &a1_o, &a2_o, &a1_z, &a2_z, root, unroot, ninv, beta, k);
+            let sb = prepare_second_box_mm2(
+                &sk, &a1_o, &a2_o, &a1_z, &a2_z, root, unroot, ninv, beta, beta_p, k,
+            );
             (fb, sb)
         }
         2 => {
-            println!("prepare_first_box_MM3");
-            let fb = prepare_first_box_mm3(&sk, &a1_rot, &a2_rot, &a1_ma, &a2_ma, root, unroot, ninv, beta, k);
-            println!("prepare_second_box_MM3");
-            let sb = prepare_second_box_mm3(&sk, &a1_rot, &a2_rot, &a1_ma, &a2_ma, root, unroot, ninv, beta, beta_p, k);
+            let fb = prepare_first_box_mm3(
+                &sk, &a1_rot, &a2_rot, &a1_ma, &a2_ma, root, unroot, ninv, beta, k,
+            );
+            let sb = prepare_second_box_mm3(
+                &sk, &a1_rot, &a2_rot, &a1_ma, &a2_ma, root, unroot, ninv, beta, beta_p, k,
+            );
             (fb, sb)
         }
         _ => panic!("Invalid challenge level"),
@@ -537,15 +595,15 @@ pub fn generate_whitebox_data(degree: usize, modulus: i64, beta: &[i64], beta_p:
     let beta_checksum = checksum::compute_crt_checksum(beta);
     let beta_p_checksum = checksum::compute_crt_checksum(beta_p);
     let mask_checksum = checksum::compute_crt_checksum(&mask);
-    
+
     let mut all_data = Vec::new();
     all_data.extend_from_slice(&[root, unroot, ninv]);
     all_data.extend_from_slice(&[k as i64, rot as i64, chal as i64]);
     let data_checksum = checksum::compute_crt_checksum(&all_data);
-    
+
     let pub_data = format!("{}:{}", degree, modulus).into_bytes();
     let pub_data_checksum = checksum::compute_blake3(&pub_data);
-    
+
     let pub_enc_data = PubEncData {
         degree,
         modulus,
@@ -582,30 +640,32 @@ pub fn create_whitebox() -> (PubEncData, WhiteData) {
     let beta_p = vec![11, 17, 23, 25, 31];
     let k = 5;
     let chal = 2;
-    let (mut pub_enc_data, mut white_data) = generate_whitebox_data(degree, modulus, &beta, &beta_p, k, chal);
-    
+    let (mut pub_enc_data, mut white_data) =
+        generate_whitebox_data(degree, modulus, &beta, &beta_p, k, chal);
+
     let beta_checksum = checksum::compute_crt_checksum(&beta);
     let beta_p_checksum = checksum::compute_crt_checksum(&beta_p);
     let mask_checksum = checksum::compute_crt_checksum(&white_data.mask);
-    
+
     let mut all_data = Vec::new();
     all_data.extend_from_slice(&[white_data.root, white_data.unroot, white_data.ninv]);
-    all_data.extend_from_slice(&[white_data.k as i64, white_data.rotate as i64, white_data.chal as i64]);
+    all_data.extend_from_slice(&[
+        white_data.k as i64,
+        white_data.rotate as i64,
+        white_data.chal as i64,
+    ]);
     let data_checksum = checksum::compute_crt_checksum(&all_data);
-    
-    let pub_data = format!("{}:{}",
-        pub_enc_data.degree,
-        pub_enc_data.modulus
-    ).into_bytes();
-    
+
+    let pub_data = format!("{}:{}", pub_enc_data.degree, pub_enc_data.modulus).into_bytes();
+
     let pub_data_checksum = checksum::compute_blake3(&pub_data);
-    
+
     white_data.beta_checksum = beta_checksum;
     white_data.beta_p_checksum = beta_p_checksum;
     white_data.mask_checksum = mask_checksum;
     white_data.data_checksum = data_checksum;
-    
+
     pub_enc_data.data_checksum = pub_data_checksum;
-    
+
     (pub_enc_data, white_data)
 }
