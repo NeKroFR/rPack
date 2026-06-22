@@ -49,29 +49,33 @@ fn main() {
         // +crt-static are applied to host proc-macros and break the build.
         "--target",
         &target,
+        "--locked",
     ]);
+    if env::var("CARGO_NET_OFFLINE").as_deref() == Ok("true") {
+        cmd.arg("--offline");
+    }
 
     // Cargo passes CARGO_ENCODED_RUSTFLAGS to build scripts and it takes
-    // precedence over RUSTFLAGS. Merge it back into RUSTFLAGS so the flags we
-    // add below actually apply.
-    let mut rustflags = env::var("RUSTFLAGS").unwrap_or_default();
+    // precedence over RUSTFLAGS. Keep the encoded form (flags may contain
+    // spaces) and append our own segment.
     if let Ok(encoded) = env::var("CARGO_ENCODED_RUSTFLAGS") {
-        for flag in encoded.split('\u{1f}') {
-            if flag.is_empty() {
-                continue;
-            }
-            if !rustflags.is_empty() {
-                rustflags.push(' ');
-            }
-            rustflags.push_str(flag);
+        let mut segments: Vec<String> = encoded
+            .split('\u{1f}')
+            .filter(|flag| !flag.is_empty())
+            .map(str::to_string)
+            .collect();
+        segments.push("-C".to_string());
+        segments.push("target-feature=+crt-static".to_string());
+        cmd.env("CARGO_ENCODED_RUSTFLAGS", segments.join("\u{1f}"));
+        cmd.env_remove("RUSTFLAGS");
+    } else {
+        let mut rustflags = env::var("RUSTFLAGS").unwrap_or_default();
+        if !rustflags.is_empty() {
+            rustflags.push(' ');
         }
+        rustflags.push_str("-C target-feature=+crt-static");
+        cmd.env("RUSTFLAGS", rustflags);
     }
-    if !rustflags.is_empty() {
-        rustflags.push(' ');
-    }
-    rustflags.push_str("-C target-feature=+crt-static");
-    cmd.env_remove("CARGO_ENCODED_RUSTFLAGS");
-    cmd.env("RUSTFLAGS", rustflags);
 
     // Profile settings must go through Cargo, not RUSTFLAGS: a `-C lto` in
     // RUSTFLAGS conflicts with Cargo's `-C embed-bitcode=no`.

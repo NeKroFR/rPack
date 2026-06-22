@@ -99,36 +99,18 @@ pub fn decrypt_to_text(
 /// # Returns
 /// The ASCII text decoded from the binary string.
 pub fn binary_to_text(binary_str: String) -> String {
-    let mut binary_str_mut = binary_str;
-    if binary_str_mut.len() % 8 != 0 {
-        binary_str_mut = format!(
-            "{:0<width$}",
-            binary_str_mut,
-            width = binary_str_mut.len() + (8 - binary_str_mut.len() % 8)
-        );
+    let mut output = Vec::with_capacity(binary_str.len().div_ceil(8));
+    for chunk in binary_str.as_bytes().chunks(8) {
+        let mut value = 0u8;
+        for (index, bit) in chunk.iter().enumerate() {
+            if *bit == b'1' {
+                value |= 1u8 << index;
+            }
+        }
+        output.push(value);
     }
-
-    let binary_values: Vec<&str> = (0..binary_str_mut.len())
-        .step_by(8)
-        .map(|i| &binary_str_mut[i..i + 8])
-        .collect();
-
-    let ascii_chars: Vec<char> =
-        binary_values
-            .iter()
-            .filter_map(|bv| {
-                let val = bv.bytes().enumerate().fold(0u8, |acc, (i, bit)| {
-                    if bit == b'1' {
-                        acc | (1u8 << i)
-                    } else {
-                        acc
-                    }
-                });
-                Some(val as char)
-            })
-            .collect();
-
-    ascii_chars.into_iter().collect()
+    String::from_utf8(output)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
 #[cfg(test)]
@@ -194,6 +176,21 @@ mod tests {
             }
         }
         assert_eq!(decoded.as_deref(), Some("Hello, rPack!"));
+    }
+
+    #[test]
+    fn text_roundtrip_unicode() {
+        let (public, white) = create_whitebox();
+        let mut decoded = None;
+        for _ in 0..50 {
+            let (a1, a2) = encrypt_message("héllo ☃", &public);
+            let text = decrypt_to_text(&white, &a1, &a2, public.degree, public.modulus);
+            if text == "héllo ☃" {
+                decoded = Some(text);
+                break;
+            }
+        }
+        assert_eq!(decoded.as_deref(), Some("héllo ☃"));
     }
 
     #[test]

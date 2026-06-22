@@ -1,5 +1,5 @@
 use std::env;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -23,6 +23,21 @@ const FOOTER_SIZE: usize = 16;
 const MAGIC: &[u8; 8] = b"RPACK001";
 const FORMAT_VERSION: u16 = 2;
 const FLAG_ANTI_ANALYSIS: u16 = 1;
+
+static mut ORIGINAL_SIGPIPE: Option<libc::sigaction> = None;
+
+extern "C" fn capture_sigpipe_disposition() {
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGPIPE, std::ptr::null(), &mut action) == 0 {
+            ORIGINAL_SIGPIPE = Some(action);
+        }
+    }
+}
+
+#[link_section = ".init_array"]
+#[used]
+static CAPTURE_SIGPIPE: extern "C" fn() = capture_sigpipe_disposition;
 
 const WB_DEGREE: usize = 512;
 const WB_MODULUS: i64 = 1_231_873;
@@ -60,12 +75,11 @@ fn main() {
         Ok(data) => data,
         Err(message) => die(&message),
     };
+    if !verify_self_hash(&data) {
+        die("integrity check failed");
+    }
     let footer = parse_footer(&data);
     let anti_analysis = footer.flags & FLAG_ANTI_ANALYSIS != 0;
-
-    if !verify_self_hash(&data) {
-        fail("integrity check failed", anti_analysis);
-    }
     if anti_analysis {
         run_anti_analysis();
     }
@@ -325,11 +339,13 @@ fn collect_arguments() -> Result<Vec<CString>, String> {
 
 fn collect_environment() -> Result<Vec<CString>, String> {
     let mut result = Vec::new();
-    for (key, value) in env::vars_os() {
-        let mut entry = key.as_bytes().to_vec();
-        entry.push(b'=');
-        entry.extend_from_slice(value.as_bytes());
-        result.push(CString::new(entry).map_err(|_| "environment contains a NUL byte")?);
+    unsafe {
+        let mut cursor = libc::environ;
+        while !(*cursor).is_null() {
+            let entry = CStr::from_ptr(*cursor).to_bytes();
+            result.push(CString::new(entry).map_err(|_| "environment contains a NUL byte")?);
+            cursor = cursor.add(1);
+        }
     }
     Ok(result)
 }
@@ -357,7 +373,12 @@ fn set_process_name(argv: &[CString]) {
 
 fn execute(data: &[u8], argv: &[CString], envp: &[CString], anti: bool) -> ! {
     unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        let original = std::ptr::addr_of!(ORIGINAL_SIGPIPE);
+        if let Some(action) = &*original {
+            libc::sigaction(libc::SIGPIPE, action, std::ptr::null_mut());
+        } else {
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        }
     }
     let memfd_name = argv
         .first()
@@ -393,7 +414,15 @@ fn execute(data: &[u8], argv: &[CString], envp: &[CString], anti: bool) -> ! {
 fn memfd_name_from(argv0: &[u8]) -> String {
     let base = argv0.rsplit(|&b| b == b'/').next().unwrap_or(argv0);
     let base = &base[..base.len().min(200)];
-    String::from_utf8_lossy(base).into_owned()
+    let mut name = String::from_utf8_lossy(base).into_owned();
+    while name.len() > 200 {
+        name.pop();
+    }
+    if name.is_empty() {
+        "rpack".to_string()
+    } else {
+        name
+    }
 }
 
 fn create_memfd(data: &[u8], name: &str) -> Result<File, String> {
@@ -427,7 +456,7 @@ fn create_memfd(data: &[u8], name: &str) -> Result<File, String> {
 }
 
 fn die(message: &str) -> ! {
-    eprintln!("rpack: {message}");
+    let _ = writeln!(std::io::stderr(), "rpack: {message}");
     process::exit(1);
 }
 

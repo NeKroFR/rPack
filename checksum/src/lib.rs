@@ -60,12 +60,9 @@ pub fn integer_sequence_checksum(values: &[i64]) -> [u8; 32] {
 pub fn verify_crt_operation(original: i64, base: &[i64], expected_crt: &[i64]) -> bool {
     let crt_values = goto_crt(original, base);
     let reconstructed = goback_crt(&crt_values, base);
+    let product: i64 = base.iter().product();
 
-    // Also verify with Blake3 hash
-    let orig_hash = compute_blake3(&original.to_le_bytes());
-    let reconst_hash = compute_blake3(&reconstructed.to_le_bytes());
-
-    crt_values == expected_crt && reconstructed == original && orig_hash == reconst_hash
+    crt_values == expected_crt && reconstructed.rem_euclid(product) == original.rem_euclid(product)
 }
 
 /// CRT conversion
@@ -213,6 +210,12 @@ mod tests {
         let base = [2, 3, 5];
         let expected_crt = vec![1, 1, 2];
         assert!(verify_crt_operation(original, &base, &expected_crt));
+    }
+
+    #[test]
+    fn test_verify_crt_operation_out_of_range() {
+        assert!(verify_crt_operation(-1, &[2, 3, 5], &[1, 2, 4]));
+        assert!(verify_crt_operation(37, &[2, 3, 5], &[1, 1, 2]));
     }
 
     #[test]

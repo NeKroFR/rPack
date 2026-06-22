@@ -1,7 +1,10 @@
 use std::env;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::ffi::CString;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -35,12 +38,12 @@ fn main() {
         Ok(Some(options)) => options,
         Ok(None) => return,
         Err(message) => {
-            eprintln!("rpack: {message}");
+            let _ = writeln!(std::io::stderr(), "rpack: {message}");
             process::exit(1);
         }
     };
     if let Err(message) = run(&options) {
-        eprintln!("rpack: {message}");
+        let _ = writeln!(std::io::stderr(), "rpack: {message}");
         process::exit(1);
     }
 }
@@ -65,7 +68,7 @@ fn parse_args() -> Result<Option<Options>, String> {
                     return Ok(None);
                 }
                 "-V" | "--version" => {
-                    println!("rpack {}", env!("CARGO_PKG_VERSION"));
+                    let _ = writeln!(std::io::stdout(), "rpack {}", env!("CARGO_PKG_VERSION"));
                     return Ok(None);
                 }
                 "-q" | "--quiet" => {
@@ -100,7 +103,8 @@ fn parse_args() -> Result<Option<Options>, String> {
 }
 
 fn print_usage() {
-    println!(
+    let _ = writeln!(
+        std::io::stdout(),
         "rpack {}\n\
          \n\
          Usage: rpack [OPTIONS] <input_binary> <output_packed_binary>\n\
@@ -115,7 +119,10 @@ fn print_usage() {
 }
 
 fn run(options: &Options) -> Result<(), String> {
-    let metadata = fs::metadata(&options.input)
+    let input_file = File::open(&options.input)
+        .map_err(|e| format!("cannot open {}: {e}", options.input.display()))?;
+    let metadata = input_file
+        .metadata()
         .map_err(|e| format!("cannot stat {}: {e}", options.input.display()))?;
     if !metadata.file_type().is_file() {
         return Err("input must be a regular file".into());
@@ -125,8 +132,14 @@ fn run(options: &Options) -> Result<(), String> {
     }
     let input_mode = metadata.permissions().mode();
 
-    let input_data = fs::read(&options.input)
+    let mut input_data = Vec::new();
+    input_file
+        .take(MAX_DECOMPRESSED + 1)
+        .read_to_end(&mut input_data)
         .map_err(|e| format!("cannot read {}: {e}", options.input.display()))?;
+    if input_data.len() as u64 > MAX_DECOMPRESSED {
+        return Err("input is larger than the 2 GiB limit".into());
+    }
 
     validate_elf(&input_data)?;
 
@@ -136,7 +149,7 @@ fn run(options: &Options) -> Result<(), String> {
 
     let status = |message: &str| {
         if !options.quiet {
-            eprintln!("[*] {message}");
+            let _ = writeln!(std::io::stderr(), "[*] {message}");
         }
     };
 
@@ -231,10 +244,25 @@ fn run(options: &Options) -> Result<(), String> {
     write_output(&options.output, &packed_data, mode)?;
 
     if !options.quiet {
-        eprintln!("[*] packed binary created at {}", options.output.display());
-        eprintln!("[*] original size: {decompressed_size} bytes");
-        eprintln!("[*] packed size:   {} bytes", packed_data.len());
-        eprintln!("[*] final checksum: {}", hash_to_hex(&final_hash));
+        let _ = writeln!(
+            std::io::stderr(),
+            "[*] packed binary created at {}",
+            options.output.display()
+        );
+        let _ = writeln!(
+            std::io::stderr(),
+            "[*] original size: {decompressed_size} bytes"
+        );
+        let _ = writeln!(
+            std::io::stderr(),
+            "[*] packed size:   {} bytes",
+            packed_data.len()
+        );
+        let _ = writeln!(
+            std::io::stderr(),
+            "[*] final checksum: {}",
+            hash_to_hex(&final_hash)
+        );
     }
     Ok(())
 }
@@ -252,32 +280,60 @@ fn write_output(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    if path.file_name().is_none() {
-        return Err(format!("invalid output path: {}", path.display()));
-    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| format!("invalid output path: {}", path.display()))?;
+    let output_name = CString::new(name.as_bytes())
+        .map_err(|_| format!("invalid output path: {}", path.display()))?;
+    let directory_file = File::open(directory)
+        .map_err(|e| format!("cannot open output directory {}: {e}", directory.display()))?;
+    let directory_fd = directory_file.as_raw_fd();
 
     let mut last_error = None;
-    for _ in 0..32 {
-        let temp = directory.join(format!(".rpack-{:016x}.tmp", rand::random::<u64>()));
-        let mut file = match OpenOptions::new().write(true).create_new(true).open(&temp) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                last_error = Some(e);
+    for _ in 0..64 {
+        let temp_name = format!(".rpack-{:016x}.tmp", rand::random::<u64>());
+        let temp_c = CString::new(temp_name.as_bytes()).unwrap();
+        let fd = unsafe {
+            libc::openat(
+                directory_fd,
+                temp_c.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
+                0o600 as libc::mode_t,
+            )
+        };
+        if fd < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EEXIST) {
+                last_error = Some(error);
                 continue;
             }
-            Err(e) => return Err(format!("cannot create temporary output: {e}")),
-        };
+            return Err(format!("cannot create temporary output: {error}"));
+        }
 
+        let mut file = unsafe { File::from_raw_fd(fd) };
         let result = (|| -> std::io::Result<()> {
             file.write_all(data)?;
             file.sync_all()?;
             file.set_permissions(fs::Permissions::from_mode(mode))?;
             drop(file);
-            fs::rename(&temp, path)
+            if unsafe {
+                libc::renameat(
+                    directory_fd,
+                    temp_c.as_ptr(),
+                    directory_fd,
+                    output_name.as_ptr(),
+                )
+            } != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
         })();
 
         if result.is_err() {
-            let _ = fs::remove_file(&temp);
+            unsafe {
+                libc::unlinkat(directory_fd, temp_c.as_ptr(), 0);
+            }
         }
         return result.map_err(|e| format!("cannot write {}: {e}", path.display()));
     }
@@ -395,7 +451,7 @@ fn validate_elf(data: &[u8]) -> Result<(), String> {
 
     if e_type == 3 {
         if let Some((offset, size)) = dynamic {
-            if !has_df_1_pie(data, offset, size)? {
+            if !has_df_1_pie(data, offset, size)? && has_dt_soname(data, offset, size)? {
                 return Err("shared libraries are not supported".into());
             }
         }
@@ -420,6 +476,29 @@ fn has_df_1_pie(data: &[u8], offset: u64, size: u64) -> Result<bool, String> {
         }
         let value = read_u64(data, pos + 8)?;
         if tag == 0x6fff_fffb && value & 0x0800_0000 != 0 {
+            return Ok(true);
+        }
+        pos += 16;
+    }
+    Ok(false)
+}
+
+fn has_dt_soname(data: &[u8], offset: u64, size: u64) -> Result<bool, String> {
+    let start = usize::try_from(offset).map_err(|_| "ELF dynamic section is too large")?;
+    let length = usize::try_from(size).map_err(|_| "ELF dynamic section is too large")?;
+    let end = start
+        .checked_add(length)
+        .ok_or("ELF dynamic section overflow")?;
+    if end > data.len() {
+        return Err("ELF dynamic section is truncated".into());
+    }
+    let mut pos = start;
+    while pos + 16 <= end {
+        let tag = read_u64(data, pos)?;
+        if tag == 0 {
+            break;
+        }
+        if tag == 14 {
             return Ok(true);
         }
         pos += 16;
