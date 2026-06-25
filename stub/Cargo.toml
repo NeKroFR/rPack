@@ -10,7 +10,6 @@ bincode = "1.3"
 serde = { version = "1.0", features = ["derive"] }
 ndarray = { version = "0.15.6", features = ["serde"] }
 lz4_flex = "0.11"
-raw-cpuid = "11.1.0"
 aes = { path = "../aes" }
 whitebox = { path = "../whitebox" }
 checksum = { path = "../checksum" }

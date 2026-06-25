@@ -1,9 +1,9 @@
 use std::env;
 use std::ffi::CString;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
 use std::process;
@@ -119,7 +119,10 @@ fn print_usage() {
 }
 
 fn run(options: &Options) -> Result<(), String> {
-    let input_file = File::open(&options.input)
+    let input_file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(&options.input)
         .map_err(|e| format!("cannot open {}: {e}", options.input.display()))?;
     let metadata = input_file
         .metadata()
@@ -276,6 +279,12 @@ fn current_umask() -> u32 {
 }
 
 fn write_output(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
+    if path.as_os_str().as_bytes().last() == Some(&b'/') {
+        return Err(format!(
+            "output path must not end with '/': {}",
+            path.display()
+        ));
+    }
     let directory = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -285,9 +294,71 @@ fn write_output(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
         .ok_or_else(|| format!("invalid output path: {}", path.display()))?;
     let output_name = CString::new(name.as_bytes())
         .map_err(|_| format!("invalid output path: {}", path.display()))?;
-    let directory_file = File::open(directory)
-        .map_err(|e| format!("cannot open output directory {}: {e}", directory.display()))?;
-    let directory_fd = directory_file.as_raw_fd();
+    let directory_name = CString::new(directory.as_os_str().as_bytes())
+        .map_err(|_| format!("invalid output directory: {}", directory.display()))?;
+    let directory_fd = unsafe {
+        libc::open(
+            directory_name.as_ptr(),
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if directory_fd < 0 {
+        return Err(format!(
+            "cannot open output directory {}: {}",
+            directory.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    let _directory_file = unsafe { File::from_raw_fd(directory_fd) };
+
+    // Prefer an unnamed temporary file: it cannot leak on a crash or signal.
+    let tmp_fd = unsafe {
+        libc::openat(
+            directory_fd,
+            b".\0".as_ptr().cast(),
+            libc::O_WRONLY | libc::O_TMPFILE | libc::O_CLOEXEC,
+            0o600 as libc::mode_t,
+        )
+    };
+    if tmp_fd >= 0 {
+        let mut file = unsafe { File::from_raw_fd(tmp_fd) };
+        let temp_name = CString::new(format!(".rpack-{:016x}.tmp", rand::random::<u64>())).unwrap();
+        let result = (|| -> std::io::Result<()> {
+            file.write_all(data)?;
+            file.sync_all()?;
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
+            if unsafe {
+                libc::linkat(
+                    file.as_raw_fd(),
+                    b"\0".as_ptr().cast(),
+                    directory_fd,
+                    temp_name.as_ptr(),
+                    libc::AT_EMPTY_PATH,
+                )
+            } != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            drop(file);
+            if unsafe {
+                libc::renameat(
+                    directory_fd,
+                    temp_name.as_ptr(),
+                    directory_fd,
+                    output_name.as_ptr(),
+                )
+            } != 0
+            {
+                let error = std::io::Error::last_os_error();
+                unsafe {
+                    libc::unlinkat(directory_fd, temp_name.as_ptr(), 0);
+                }
+                return Err(error);
+            }
+            Ok(())
+        })();
+        return result.map_err(|e| format!("cannot write {}: {e}", path.display()));
+    }
 
     let mut last_error = None;
     for _ in 0..64 {

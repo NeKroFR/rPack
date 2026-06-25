@@ -50,10 +50,10 @@ fn main() {
         "--target",
         &target,
         "--locked",
+        // The stub's dependencies are a subset of rpack's dependencies, which
+        // the outer build has already fetched before running this script.
+        "--offline",
     ]);
-    if env::var("CARGO_NET_OFFLINE").as_deref() == Ok("true") {
-        cmd.arg("--offline");
-    }
 
     // Cargo passes CARGO_ENCODED_RUSTFLAGS to build scripts and it takes
     // precedence over RUSTFLAGS. Keep the encoded form (flags may contain

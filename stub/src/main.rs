@@ -12,7 +12,6 @@ use aes::AES128;
 use bincode::Options;
 use checksum::{compute_crt_checksum, derive_mac_key, validate_blake3, validate_keyed_blake3};
 use lz4_flex::decompress_into;
-use raw_cpuid::CpuId;
 use whitebox::{decrypt_message, NTRUVector, WhiteData};
 
 const BIGMONKE_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/BIGMONKE"));
@@ -38,6 +37,10 @@ extern "C" fn capture_sigpipe_disposition() {
 #[link_section = ".init_array"]
 #[used]
 static CAPTURE_SIGPIPE: extern "C" fn() = capture_sigpipe_disposition;
+
+extern "C" {
+    static mut environ: *mut *mut libc::c_char;
+}
 
 const WB_DEGREE: usize = 512;
 const WB_MODULUS: i64 = 1_231_873;
@@ -325,6 +328,22 @@ fn bits_to_key(bits: &ndarray::Array1<i64>) -> [u8; 16] {
 }
 
 fn collect_arguments() -> Result<Vec<CString>, String> {
+    if let Ok(cmdline) = fs::read("/proc/self/cmdline") {
+        if cmdline.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut parts: Vec<&[u8]> = cmdline.split(|&b| b == 0).collect();
+        if parts.last().is_some_and(|part| part.is_empty()) {
+            parts.pop();
+        }
+        let mut result = Vec::with_capacity(parts.len());
+        for part in parts {
+            result
+                .push(CString::new(part).map_err(|_| "argument contains a NUL byte".to_string())?);
+        }
+        return Ok(result);
+    }
+
     let mut result = Vec::new();
     for arg in env::args_os() {
         result.push(
@@ -340,7 +359,7 @@ fn collect_arguments() -> Result<Vec<CString>, String> {
 fn collect_environment() -> Result<Vec<CString>, String> {
     let mut result = Vec::new();
     unsafe {
-        let mut cursor = libc::environ;
+        let mut cursor = environ;
         while !(*cursor).is_null() {
             let entry = CStr::from_ptr(*cursor).to_bytes();
             result.push(CString::new(entry).map_err(|_| "environment contains a NUL byte")?);
@@ -524,8 +543,15 @@ fn check_hypervisor_flag() -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(target_arch = "x86_64")]
 fn check_cpuid() -> bool {
-    CpuId::new().get_hypervisor_info().is_some()
+    // CPUID leaf 1, ECX bit 31: hypervisor present.
+    std::arch::x86_64::__cpuid(1).ecx & (1 << 31) != 0
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn check_cpuid() -> bool {
+    false
 }
 
 fn check_vm_files() -> bool {
