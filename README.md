@@ -75,9 +75,10 @@ All multi-byte fields are little-endian. The format version is currently `2`.
   `/proc`/`memfd_create`. Execute-only installs (`0111`) are not supported.
 - The packed program runs with the same arguments, environment, working directory,
   standard streams, and exit status as the original. Its `argv[0]` is preserved.
-- A packed binary is roughly 9.5 MB larger than the original because the whitebox
-  lookup tables are embedded. Packing is not streamed; inputs up to 2 GiB are accepted and use memory
-  proportional to their size.
+- A small packed binary is roughly 10.8 MB larger than the original because the whitebox
+  lookup tables are embedded; large or highly compressible inputs can produce a packed file
+  smaller than the original. Packing is not streamed; inputs up to 2 GiB are accepted and use
+  memory proportional to their size.
 
 ## Tests
 

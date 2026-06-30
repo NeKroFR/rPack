@@ -3,6 +3,7 @@ use std::ffi::{CStr, CString};
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::Path;
 use std::process;
@@ -444,6 +445,101 @@ fn memfd_name_from(argv0: &[u8]) -> String {
     }
 }
 
+fn write_staged(file: &mut File, data: &[u8]) -> Result<(), String> {
+    file.write_all(data)
+        .map_err(|e| format!("cannot write payload: {e}"))?;
+    file.flush()
+        .map_err(|e| format!("cannot flush payload: {e}"))
+}
+
+fn reopen_read_only(fd: libc::c_int) -> Result<File, String> {
+    let path = CString::new(format!("/proc/self/fd/{fd}")).unwrap();
+    let read_fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if read_fd < 0 {
+        return Err(format!(
+            "cannot reopen staged payload: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(unsafe { File::from_raw_fd(read_fd) })
+}
+
+fn create_staging_file(data: &[u8]) -> Result<File, String> {
+    let directory = env::temp_dir();
+    let directory_name = CString::new(directory.as_os_str().as_bytes())
+        .map_err(|_| "invalid temporary directory".to_string())?;
+    let directory_fd = unsafe {
+        libc::open(
+            directory_name.as_ptr(),
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if directory_fd < 0 {
+        return Err(format!(
+            "cannot open temporary directory: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let _directory_file = unsafe { File::from_raw_fd(directory_fd) };
+
+    let fd = unsafe {
+        libc::openat(
+            directory_fd,
+            b".\0".as_ptr().cast(),
+            libc::O_WRONLY | libc::O_TMPFILE | libc::O_CLOEXEC,
+            0o700 as libc::mode_t,
+        )
+    };
+    if fd >= 0 {
+        let mut file = unsafe { File::from_raw_fd(fd) };
+        write_staged(&mut file, data)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("cannot set payload permissions: {e}"))?;
+        let read_file = reopen_read_only(file.as_raw_fd())?;
+        drop(file);
+        return Ok(read_file);
+    }
+
+    for _ in 0..64 {
+        let name = format!(".rpack-{:016x}", rand::random::<u64>());
+        let name = CString::new(name).unwrap();
+        let fd = unsafe {
+            libc::openat(
+                directory_fd,
+                name.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
+                0o700 as libc::mode_t,
+            )
+        };
+        if fd < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EEXIST) {
+                continue;
+            }
+            return Err(format!("cannot create staged payload: {error}"));
+        }
+        let mut file = unsafe { File::from_raw_fd(fd) };
+        let result = write_staged(&mut file, data).and_then(|_| {
+            file.set_permissions(std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("cannot set payload permissions: {e}"))
+        });
+        if result.is_err() {
+            unsafe {
+                libc::unlinkat(directory_fd, name.as_ptr(), 0);
+            }
+            return result.map(|_| file);
+        }
+        let read_file = reopen_read_only(file.as_raw_fd());
+        unsafe {
+            libc::unlinkat(directory_fd, name.as_ptr(), 0);
+        }
+        drop(file);
+        return read_file;
+    }
+
+    Err("cannot create staged payload: too many collisions".to_string())
+}
+
 fn create_memfd(data: &[u8], name: &str) -> Result<File, String> {
     const MFD_EXEC: libc::c_uint = 0x0010;
     let name = CString::new(name).unwrap_or_else(|_| CString::new("rpack").unwrap());
@@ -453,16 +549,13 @@ fn create_memfd(data: &[u8], name: &str) -> Result<File, String> {
         fd = unsafe { libc::memfd_create(name.as_ptr(), base_flags) };
     }
     if fd < 0 {
-        return Err(format!(
-            "memfd_create failed: {}",
-            std::io::Error::last_os_error()
-        ));
+        let error = std::io::Error::last_os_error();
+        return create_staging_file(data)
+            .map_err(|staging| format!("memfd_create failed: {error}; {staging}"));
     }
+
     let mut file = unsafe { File::from_raw_fd(fd) };
-    file.write_all(data)
-        .map_err(|e| format!("cannot write payload: {e}"))?;
-    file.flush()
-        .map_err(|e| format!("cannot flush payload: {e}"))?;
+    write_staged(&mut file, data)?;
 
     let seals = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
     if unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, seals) } != 0 {

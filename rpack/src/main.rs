@@ -311,7 +311,9 @@ fn write_output(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
     }
     let _directory_file = unsafe { File::from_raw_fd(directory_fd) };
 
-    // Prefer an unnamed temporary file: it cannot leak on a crash or signal.
+    // Prefer an unnamed temporary file: it cannot leak before linkat. After
+    // linkat there is a small named window before renameat (and the named
+    // fallback below can leak on a signal during the write).
     let tmp_fd = unsafe {
         libc::openat(
             directory_fd,
@@ -322,24 +324,27 @@ fn write_output(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
     };
     if tmp_fd >= 0 {
         let mut file = unsafe { File::from_raw_fd(tmp_fd) };
-        let temp_name = CString::new(format!(".rpack-{:016x}.tmp", rand::random::<u64>())).unwrap();
-        let result = (|| -> std::io::Result<()> {
+        let prepared = (|| -> std::io::Result<()> {
             file.write_all(data)?;
             file.sync_all()?;
-            file.set_permissions(fs::Permissions::from_mode(mode))?;
-            if unsafe {
-                libc::linkat(
-                    file.as_raw_fd(),
-                    b"\0".as_ptr().cast(),
-                    directory_fd,
-                    temp_name.as_ptr(),
-                    libc::AT_EMPTY_PATH,
-                )
-            } != 0
-            {
-                return Err(std::io::Error::last_os_error());
-            }
-            drop(file);
+            file.set_permissions(fs::Permissions::from_mode(mode))
+        })();
+        if let Err(error) = prepared {
+            return Err(format!("cannot write {}: {error}", path.display()));
+        }
+
+        let temp_name = CString::new(format!(".rpack-{:016x}.tmp", rand::random::<u64>())).unwrap();
+        let linked = unsafe {
+            libc::linkat(
+                file.as_raw_fd(),
+                b"\0".as_ptr().cast(),
+                directory_fd,
+                temp_name.as_ptr(),
+                libc::AT_EMPTY_PATH,
+            )
+        } == 0;
+        drop(file);
+        if linked {
             if unsafe {
                 libc::renameat(
                     directory_fd,
@@ -353,11 +358,12 @@ fn write_output(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
                 unsafe {
                     libc::unlinkat(directory_fd, temp_name.as_ptr(), 0);
                 }
-                return Err(error);
+                return Err(format!("cannot write {}: {error}", path.display()));
             }
-            Ok(())
-        })();
-        return result.map_err(|e| format!("cannot write {}: {e}", path.display()));
+            return Ok(());
+        }
+        // Some kernels/filesystems reject linkat(AT_EMPTY_PATH); fall back to
+        // the named O_CREAT|O_EXCL path below.
     }
 
     let mut last_error = None;

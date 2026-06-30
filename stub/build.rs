@@ -4,8 +4,15 @@ use std::process::Command;
 
 fn build(extra: &[&str], out: &PathBuf, source: &PathBuf) -> bool {
     let cc = env::var("CC").unwrap_or_else(|_| "cc".to_string());
-    let mut cmd = Command::new(cc);
-    cmd.args(["-O2"]).args(extra).arg("-o").arg(out).arg(source);
+    let mut parts = cc.split_whitespace();
+    let program = parts.next().unwrap_or("cc");
+    let mut cmd = Command::new(program);
+    cmd.args(parts)
+        .args(["-O2"])
+        .args(extra)
+        .arg("-o")
+        .arg(out)
+        .arg(source);
     match cmd.status() {
         Ok(status) => status.success(),
         Err(_) => false,

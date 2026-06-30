@@ -16,11 +16,20 @@ jobs:
         run: cargo build --release --locked --verbose
       - name: Verify static stub
         run: |
-          stub=$(find target/release/build -name stub.bin | head -1)
+          set -euo pipefail
+          stub=$(find target/release/build -name stub.bin -newer Cargo.lock -print -quit)
           test -n "$stub"
           file "$stub"
-          ! readelf -l "$stub" | grep -q INTERP
-          ! readelf -d "$stub" | grep -q NEEDED
+          readelf -l "$stub" > /tmp/rpack-phdrs
+          if grep -q INTERP /tmp/rpack-phdrs; then
+            echo "stub has PT_INTERP" >&2
+            exit 1
+          fi
+          readelf -d "$stub" > /tmp/rpack-dynamic
+          if grep -q NEEDED /tmp/rpack-dynamic; then
+            echo "stub has DT_NEEDED" >&2
+            exit 1
+          fi
       - name: Run tests
         run: cargo test --release --locked --verbose
       - name: End-to-end integration
