@@ -464,8 +464,19 @@ fn reopen_read_only(fd: libc::c_int) -> Result<File, String> {
     Ok(unsafe { File::from_raw_fd(read_fd) })
 }
 
-fn create_staging_file(data: &[u8]) -> Result<File, String> {
-    let directory = env::temp_dir();
+fn directory_is_noexec(directory: &std::path::Path) -> bool {
+    let name = match CString::new(directory.as_os_str().as_bytes()) {
+        Ok(name) => name,
+        Err(_) => return true,
+    };
+    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(name.as_ptr(), &mut stats) } != 0 {
+        return false;
+    }
+    stats.f_flag & (libc::ST_NOEXEC as libc::c_ulong) != 0
+}
+
+fn create_staging_in(directory: &std::path::Path, data: &[u8]) -> Result<File, String> {
     let directory_name = CString::new(directory.as_os_str().as_bytes())
         .map_err(|_| "invalid temporary directory".to_string())?;
     let directory_fd = unsafe {
@@ -476,7 +487,8 @@ fn create_staging_file(data: &[u8]) -> Result<File, String> {
     };
     if directory_fd < 0 {
         return Err(format!(
-            "cannot open temporary directory: {}",
+            "cannot open {}: {}",
+            directory.display(),
             std::io::Error::last_os_error()
         ));
     }
@@ -516,28 +528,70 @@ fn create_staging_file(data: &[u8]) -> Result<File, String> {
             if error.raw_os_error() == Some(libc::EEXIST) {
                 continue;
             }
-            return Err(format!("cannot create staged payload: {error}"));
+            return Err(format!(
+                "cannot create staged payload in {}: {error}",
+                directory.display()
+            ));
+        }
+        // Unlink before writing so the plaintext is never reachable by name.
+        if unsafe { libc::unlinkat(directory_fd, name.as_ptr(), 0) } != 0 {
+            let error = std::io::Error::last_os_error();
+            unsafe {
+                libc::close(fd);
+            }
+            return Err(format!(
+                "cannot unlink staged payload in {}: {error}",
+                directory.display()
+            ));
         }
         let mut file = unsafe { File::from_raw_fd(fd) };
-        let result = write_staged(&mut file, data).and_then(|_| {
-            file.set_permissions(std::fs::Permissions::from_mode(0o700))
-                .map_err(|e| format!("cannot set payload permissions: {e}"))
-        });
-        if result.is_err() {
-            unsafe {
-                libc::unlinkat(directory_fd, name.as_ptr(), 0);
-            }
-            return result.map(|_| file);
-        }
-        let read_file = reopen_read_only(file.as_raw_fd());
-        unsafe {
-            libc::unlinkat(directory_fd, name.as_ptr(), 0);
-        }
+        write_staged(&mut file, data)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("cannot set payload permissions: {e}"))?;
+        let read_file = reopen_read_only(file.as_raw_fd())?;
         drop(file);
-        return read_file;
+        return Ok(read_file);
     }
 
-    Err("cannot create staged payload: too many collisions".to_string())
+    Err(format!(
+        "cannot create staged payload in {}: too many collisions",
+        directory.display()
+    ))
+}
+
+fn create_staging_file(data: &[u8]) -> Result<File, String> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(exe) = env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.to_path_buf());
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        candidates.push(cwd);
+    }
+    candidates.push(env::temp_dir());
+    candidates.push(std::path::PathBuf::from("/dev/shm"));
+
+    let mut seen = Vec::new();
+    let mut errors = Vec::new();
+    for directory in candidates {
+        if seen.iter().any(|seen| seen == &directory) {
+            continue;
+        }
+        seen.push(directory.clone());
+        if directory_is_noexec(&directory) {
+            continue;
+        }
+        match create_staging_in(&directory, data) {
+            Ok(file) => return Ok(file),
+            Err(error) => errors.push(error),
+        }
+    }
+
+    Err(format!(
+        "cannot stage executable payload ({})",
+        errors.join("; ")
+    ))
 }
 
 fn create_memfd(data: &[u8], name: &str) -> Result<File, String> {
@@ -701,4 +755,25 @@ fn check_virtio_devices() -> bool {
         && fs::read_dir("/sys/bus/virtio/devices")
             .map(|mut entries| entries.next().is_some())
             .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn staging_file_roundtrip() {
+        let mut file = create_staging_file(b"hello staged payload").unwrap();
+        let mut contents = String::new();
+        file.read_to_string(&mut contents).unwrap();
+        assert_eq!(contents, "hello staged payload");
+    }
+
+    #[test]
+    fn memfd_name_is_bounded() {
+        let input = vec![0xff; 300];
+        assert!(memfd_name_from(&input).len() <= 200);
+        assert_eq!(memfd_name_from(b"/usr/bin/tool"), "tool");
+    }
 }
