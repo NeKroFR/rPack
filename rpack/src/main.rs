@@ -334,7 +334,7 @@ fn write_output(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
         }
 
         let temp_name = CString::new(format!(".rpack-{:016x}.tmp", rand::random::<u64>())).unwrap();
-        let linked = unsafe {
+        let mut linked = unsafe {
             libc::linkat(
                 file.as_raw_fd(),
                 b"\0".as_ptr().cast(),
@@ -343,6 +343,21 @@ fn write_output(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
                 libc::AT_EMPTY_PATH,
             )
         } == 0;
+        if !linked {
+            // Kernels before 6.10 require CAP_DAC_READ_SEARCH for
+            // linkat(AT_EMPTY_PATH); linking through /proc/self/fd works
+            // unprivileged and avoids rewriting the whole payload.
+            let proc_path = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd())).unwrap();
+            linked = unsafe {
+                libc::linkat(
+                    libc::AT_FDCWD,
+                    proc_path.as_ptr(),
+                    directory_fd,
+                    temp_name.as_ptr(),
+                    libc::AT_SYMLINK_FOLLOW,
+                )
+            } == 0;
+        }
         drop(file);
         if linked {
             if unsafe {

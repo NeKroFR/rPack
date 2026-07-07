@@ -609,14 +609,17 @@ fn create_memfd(data: &[u8], name: &str) -> Result<File, String> {
     }
 
     let mut file = unsafe { File::from_raw_fd(fd) };
-    write_staged(&mut file, data)?;
+    if let Err(error) = write_staged(&mut file, data) {
+        drop(file);
+        return create_staging_file(data).map_err(|staging| format!("{error}; {staging}"));
+    }
 
     let seals = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
     if unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, seals) } != 0 {
-        return Err(format!(
-            "cannot seal payload: {}",
-            std::io::Error::last_os_error()
-        ));
+        let error = std::io::Error::last_os_error();
+        drop(file);
+        return create_staging_file(data)
+            .map_err(|staging| format!("cannot seal payload: {error}; {staging}"));
     }
     Ok(file)
 }

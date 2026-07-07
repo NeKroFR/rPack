@@ -17,7 +17,7 @@ jobs:
       - name: Verify static stub
         run: |
           set -euo pipefail
-          stub=$(find target/release/build -name stub.bin -newer Cargo.lock -print -quit)
+          stub=$(find target/release/build -name stub.bin -newer Cargo.lock -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-)
           test -n "$stub"
           file "$stub"
           readelf -l "$stub" > /tmp/rpack-phdrs
