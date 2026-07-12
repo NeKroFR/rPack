@@ -313,7 +313,6 @@ dependencies = [
  "libc",
  "lz4_flex",
  "ndarray",
- "rand",
  "serde",
  "whitebox",
 ]

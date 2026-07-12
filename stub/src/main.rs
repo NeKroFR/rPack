@@ -8,6 +8,7 @@ use std::os::unix::io::{AsRawFd, FromRawFd};
 use std::path::Path;
 use std::process;
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use aes::AES128;
 use bincode::Options;
@@ -23,6 +24,8 @@ const FOOTER_SIZE: usize = 16;
 const MAGIC: &[u8; 8] = b"RPACK001";
 const FORMAT_VERSION: u16 = 2;
 const FLAG_ANTI_ANALYSIS: u16 = 1;
+
+static STAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 static mut ORIGINAL_SIGPIPE: Option<libc::sigaction> = None;
 
@@ -308,7 +311,7 @@ fn validate_whitebox(white: &WhiteData, a1: &NTRUVector, a2: &NTRUVector, anti: 
 }
 
 fn tables_are_32x32(
-    tables: &std::collections::HashMap<String, Vec<Vec<i64>>>,
+    tables: &std::collections::BTreeMap<String, Vec<Vec<i64>>>,
     degree: usize,
 ) -> bool {
     tables.len() == degree
@@ -391,6 +394,27 @@ fn set_process_name(argv: &[CString]) {
     }
 }
 
+fn try_exec(file: &File, argv: &[CString], envp: &[CString]) {
+    let fd = file.as_raw_fd();
+    let mut argv_ptrs: Vec<*const libc::c_char> = argv.iter().map(|s| s.as_ptr()).collect();
+    argv_ptrs.push(ptr::null());
+    let mut envp_ptrs: Vec<*const libc::c_char> = envp.iter().map(|s| s.as_ptr()).collect();
+    envp_ptrs.push(ptr::null());
+
+    unsafe {
+        libc::fexecve(fd, argv_ptrs.as_ptr(), envp_ptrs.as_ptr());
+    }
+    let path = format!("/proc/self/fd/{fd}\0");
+    unsafe {
+        libc::syscall(
+            libc::SYS_execve,
+            path.as_ptr(),
+            argv_ptrs.as_ptr(),
+            envp_ptrs.as_ptr(),
+        );
+    }
+}
+
 fn execute(data: &[u8], argv: &[CString], envp: &[CString], anti: bool) -> ! {
     unsafe {
         let original = std::ptr::addr_of!(ORIGINAL_SIGPIPE);
@@ -404,30 +428,19 @@ fn execute(data: &[u8], argv: &[CString], envp: &[CString], anti: bool) -> ! {
         .first()
         .map(|arg| memfd_name_from(arg.as_bytes()))
         .unwrap_or_else(|| "rpack".to_string());
-    let mut file = match create_memfd(data, &memfd_name) {
-        Ok(file) => file,
+    let (file, was_memfd) = match create_memfd(data, &memfd_name) {
+        Ok(prepared) => prepared,
         Err(message) => fail(&message, anti),
     };
-    let fd = file.as_raw_fd();
-    let mut argv_ptrs: Vec<*const libc::c_char> = argv.iter().map(|s| s.as_ptr()).collect();
-    argv_ptrs.push(ptr::null());
-    let mut envp_ptrs: Vec<*const libc::c_char> = envp.iter().map(|s| s.as_ptr()).collect();
-    envp_ptrs.push(ptr::null());
 
-    unsafe {
-        libc::fexecve(fd, argv_ptrs.as_ptr(), envp_ptrs.as_ptr());
+    try_exec(&file, argv, envp);
+    let memfd_failed = was_memfd;
+    drop(file);
+    if memfd_failed {
+        if let Ok(staged) = create_staging_file(data) {
+            try_exec(&staged, argv, envp);
+        }
     }
-    // fexecve can fail on kernels without execveat support; fall back to /proc.
-    let path = format!("/proc/self/fd/{fd}\0");
-    unsafe {
-        libc::syscall(
-            libc::SYS_execve,
-            path.as_ptr(),
-            argv_ptrs.as_ptr(),
-            envp_ptrs.as_ptr(),
-        );
-    }
-    let _ = file.flush();
     fail("cannot execute the payload", anti);
 }
 
@@ -512,8 +525,20 @@ fn create_staging_in(directory: &std::path::Path, data: &[u8]) -> Result<File, S
         return Ok(read_file);
     }
 
+    create_named_staged(directory_fd, directory, data)
+}
+
+fn create_named_staged(
+    directory_fd: libc::c_int,
+    directory: &std::path::Path,
+    data: &[u8],
+) -> Result<File, String> {
     for _ in 0..64 {
-        let name = format!(".rpack-{:016x}", rand::random::<u64>());
+        let name = format!(
+            ".rpack-{:x}-{:x}",
+            process::id(),
+            STAGE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
         let name = CString::new(name).unwrap();
         let fd = unsafe {
             libc::openat(
@@ -535,14 +560,19 @@ fn create_staging_in(directory: &std::path::Path, data: &[u8]) -> Result<File, S
         }
         // Unlink before writing so the plaintext is never reachable by name.
         if unsafe { libc::unlinkat(directory_fd, name.as_ptr(), 0) } != 0 {
-            let error = std::io::Error::last_os_error();
-            unsafe {
-                libc::close(fd);
+            let first = std::io::Error::last_os_error();
+            if unsafe { libc::unlinkat(directory_fd, name.as_ptr(), 0) } != 0 {
+                let second = std::io::Error::last_os_error();
+                unsafe {
+                    libc::close(fd);
+                }
+                return Err(format!(
+                    "cannot unlink staged payload {}: {first}; retry: {second}",
+                    directory
+                        .join(String::from_utf8_lossy(name.to_bytes()).as_ref())
+                        .display()
+                ));
             }
-            return Err(format!(
-                "cannot unlink staged payload in {}: {error}",
-                directory.display()
-            ));
         }
         let mut file = unsafe { File::from_raw_fd(fd) };
         write_staged(&mut file, data)?;
@@ -594,7 +624,7 @@ fn create_staging_file(data: &[u8]) -> Result<File, String> {
     ))
 }
 
-fn create_memfd(data: &[u8], name: &str) -> Result<File, String> {
+fn create_memfd(data: &[u8], name: &str) -> Result<(File, bool), String> {
     const MFD_EXEC: libc::c_uint = 0x0010;
     let name = CString::new(name).unwrap_or_else(|_| CString::new("rpack").unwrap());
     let base_flags = libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING;
@@ -605,13 +635,16 @@ fn create_memfd(data: &[u8], name: &str) -> Result<File, String> {
     if fd < 0 {
         let error = std::io::Error::last_os_error();
         return create_staging_file(data)
+            .map(|file| (file, false))
             .map_err(|staging| format!("memfd_create failed: {error}; {staging}"));
     }
 
     let mut file = unsafe { File::from_raw_fd(fd) };
     if let Err(error) = write_staged(&mut file, data) {
         drop(file);
-        return create_staging_file(data).map_err(|staging| format!("{error}; {staging}"));
+        return create_staging_file(data)
+            .map(|file| (file, false))
+            .map_err(|staging| format!("{error}; {staging}"));
     }
 
     let seals = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
@@ -619,9 +652,10 @@ fn create_memfd(data: &[u8], name: &str) -> Result<File, String> {
         let error = std::io::Error::last_os_error();
         drop(file);
         return create_staging_file(data)
+            .map(|file| (file, false))
             .map_err(|staging| format!("cannot seal payload: {error}; {staging}"));
     }
-    Ok(file)
+    Ok((file, true))
 }
 
 fn die(message: &str) -> ! {
@@ -778,5 +812,29 @@ mod tests {
         let input = vec![0xff; 300];
         assert!(memfd_name_from(&input).len() <= 200);
         assert_eq!(memfd_name_from(b"/usr/bin/tool"), "tool");
+    }
+}
+
+#[cfg(test)]
+mod staging_tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn named_staged_file_is_unlinked() {
+        let directory = env::temp_dir().join(format!("rpack-stage-{}", process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let before = std::fs::read_dir(&directory).unwrap().count();
+        let name = CString::new(directory.as_os_str().as_bytes()).unwrap();
+        let dir_fd = unsafe { libc::open(name.as_ptr(), libc::O_PATH | libc::O_DIRECTORY) };
+        assert!(dir_fd >= 0);
+        let mut file = create_named_staged(dir_fd, &directory, b"staged").unwrap();
+        let during = std::fs::read_dir(&directory).unwrap().count();
+        let mut contents = String::new();
+        file.read_to_string(&mut contents).unwrap();
+        assert_eq!(contents, "staged");
+        assert_eq!(before, during, "staged file was visible on disk");
+        unsafe { libc::close(dir_fd) };
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 }

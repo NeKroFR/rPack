@@ -1,7 +1,7 @@
 use crate::lattice::{NTRUVector, PubEncData, WhiteData};
 use rand::Rng;
 use rand_distr::Normal;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::ops::Neg;
 
 impl NTRUVector {
@@ -217,7 +217,7 @@ fn prepare_first_box_mm3(
     _ninv: i64,
     beta: &[i64],
     k: usize,
-) -> HashMap<String, Vec<Vec<i64>>> {
+) -> BTreeMap<String, Vec<Vec<i64>>> {
     let mut rot = a2_r.add(&a1_r.mul(sk));
     let mut mask = a2_ma.add(&a1_ma.mul(sk)).neg();
     let mut tmp_sk = sk.mul(&rot);
@@ -230,7 +230,7 @@ fn prepare_first_box_mm3(
     let n = tmp_sk.modulus;
     let (_, n_inv, _) = xgcd(n, m);
     let n_inv_m = goto_crt(n_inv, beta);
-    let mut fb = HashMap::new();
+    let mut fb = BTreeMap::new();
     for dim in 0..tmp_sk.degree {
         let key = format!("fb_dim_{}", dim);
         let mut table = vec![vec![0; 32]; 32];
@@ -268,7 +268,7 @@ fn prepare_second_box_mm3(
     beta: &[i64],
     beta_p: &[i64],
     k: usize,
-) -> HashMap<String, Vec<Vec<i64>>> {
+) -> BTreeMap<String, Vec<Vec<i64>>> {
     let mut rot = a2_r.add(&a1_r.mul(sk));
     let mut mask = a2_ma.add(&a1_ma.mul(sk)).neg();
     let mut tmp_sk = sk.mul(&rot);
@@ -281,7 +281,7 @@ fn prepare_second_box_mm3(
     let m_p: i64 = beta_p.iter().product();
     let (_, m_inv, _) = xgcd(m, m_p);
     let m_inv_m_p = goto_crt(m_inv, beta_p);
-    let mut sb = HashMap::new();
+    let mut sb = BTreeMap::new();
     for dim in 0..tmp_sk.degree {
         let key = format!("sb_dim_{}", dim);
         let mut table = vec![vec![0; 32]; 32];
@@ -318,7 +318,7 @@ fn prepare_first_box_mm2(
     _ninv: i64,
     beta: &[i64],
     k: usize,
-) -> HashMap<String, Vec<Vec<i64>>> {
+) -> BTreeMap<String, Vec<Vec<i64>>> {
     let mut one = a2_o.add(&a1_o.mul(sk));
     let mut zero = a2_z.add(&a1_z.mul(sk)).neg();
     let mut tmp_sk = sk.mul(&one);
@@ -331,7 +331,7 @@ fn prepare_first_box_mm2(
     let n = tmp_sk.modulus;
     let (_, n_inv, _) = xgcd(n, m);
     let n_inv_m = goto_crt(n_inv, beta);
-    let mut fb = HashMap::new();
+    let mut fb = BTreeMap::new();
     for dim in 0..tmp_sk.degree {
         let key = format!("fb_dim_{}", dim);
         let mut table = vec![vec![0; 32]; 32];
@@ -370,7 +370,7 @@ fn prepare_second_box_mm2(
     beta: &[i64],
     beta_p: &[i64],
     k: usize,
-) -> HashMap<String, Vec<Vec<i64>>> {
+) -> BTreeMap<String, Vec<Vec<i64>>> {
     let mut one = a2_o.add(&a1_o.mul(sk));
     let mut zero = a2_z.add(&a1_z.mul(sk)).neg();
     let mut tmp_sk = sk.mul(&one);
@@ -383,7 +383,7 @@ fn prepare_second_box_mm2(
     let m_p: i64 = beta_p.iter().product();
     let (_, m_inv, _) = xgcd(m, m_p);
     let m_inv_m_p = goto_crt(m_inv, beta_p);
-    let mut sb = HashMap::new();
+    let mut sb = BTreeMap::new();
     for dim in 0..tmp_sk.degree {
         let key = format!("sb_dim_{}", dim);
         let mut table = vec![vec![0; 32]; 32];
@@ -416,13 +416,13 @@ fn prepare_first_box_mm(
     _ninv: i64,
     beta: &[i64],
     k: usize,
-) -> HashMap<String, Vec<Vec<i64>>> {
+) -> BTreeMap<String, Vec<Vec<i64>>> {
     sk.goto_ntt(root);
     let m: i64 = beta.iter().product();
     let n = sk.modulus;
     let (_, n_inv, _) = xgcd(n, m);
     let n_inv_m = goto_crt(n_inv, beta);
-    let mut fb = HashMap::new();
+    let mut fb = BTreeMap::new();
     for dim in 0..sk.degree {
         let key = format!("fb_dim_{}", dim);
         let mut table = vec![vec![0; 32]; 32];
@@ -454,13 +454,13 @@ fn prepare_second_box_mm(
     beta: &[i64],
     beta_p: &[i64],
     k: usize,
-) -> HashMap<String, Vec<Vec<i64>>> {
+) -> BTreeMap<String, Vec<Vec<i64>>> {
     sk.goto_ntt(root);
     let m: i64 = beta.iter().product();
     let m_p: i64 = beta_p.iter().product();
     let (_, m_inv, _) = xgcd(m, m_p);
     let m_inv_m_p = goto_crt(m_inv, beta_p);
-    let mut sb = HashMap::new();
+    let mut sb = BTreeMap::new();
     for dim in 0..sk.degree {
         let key = format!("sb_dim_{}", dim);
         let mut table = vec![vec![0; 32]; 32];

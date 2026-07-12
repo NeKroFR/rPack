@@ -12,13 +12,11 @@ fn build(extra: &[&str], out: &PathBuf, source: &PathBuf) -> bool {
         (program, parts.map(str::to_string).collect())
     };
     let mut cmd = Command::new(program);
-    // Put our default before user flags so CC="-O0" can override it.
-    cmd.args(["-O2"])
-        .args(arguments)
-        .args(extra)
-        .arg("-o")
-        .arg(out)
-        .arg(source);
+    cmd.args(&arguments);
+    if !arguments.iter().any(|argument| argument.starts_with("-O")) {
+        cmd.arg("-O2");
+    }
+    cmd.args(extra).arg("-o").arg(out).arg(source);
     match cmd.status() {
         Ok(status) => status.success(),
         Err(_) => false,

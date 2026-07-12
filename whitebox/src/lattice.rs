@@ -1,6 +1,6 @@
 use ndarray::Array1;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 pub type Array1i64 = Array1<i64>;
 
@@ -99,8 +99,8 @@ pub struct WhiteData {
     pub mask: Vec<i64>,
     pub rotate: usize,
     pub chal: u8,
-    pub fb: HashMap<String, Vec<Vec<i64>>>,
-    pub sb: HashMap<String, Vec<Vec<i64>>>,
+    pub fb: BTreeMap<String, Vec<Vec<i64>>>,
+    pub sb: BTreeMap<String, Vec<Vec<i64>>>,
     pub beta_checksum: [u8; 32],
     pub beta_p_checksum: [u8; 32],
     pub mask_checksum: [u8; 32],
