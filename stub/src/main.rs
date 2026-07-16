@@ -394,7 +394,7 @@ fn set_process_name(argv: &[CString]) {
     }
 }
 
-fn try_exec(file: &File, argv: &[CString], envp: &[CString]) {
+fn try_exec(file: &File, argv: &[CString], envp: &[CString]) -> Option<i32> {
     let fd = file.as_raw_fd();
     let mut argv_ptrs: Vec<*const libc::c_char> = argv.iter().map(|s| s.as_ptr()).collect();
     argv_ptrs.push(ptr::null());
@@ -405,13 +405,18 @@ fn try_exec(file: &File, argv: &[CString], envp: &[CString]) {
         libc::fexecve(fd, argv_ptrs.as_ptr(), envp_ptrs.as_ptr());
     }
     let path = format!("/proc/self/fd/{fd}\0");
-    unsafe {
+    let result = unsafe {
         libc::syscall(
             libc::SYS_execve,
             path.as_ptr(),
             argv_ptrs.as_ptr(),
             envp_ptrs.as_ptr(),
-        );
+        )
+    };
+    if result < 0 {
+        std::io::Error::last_os_error().raw_os_error()
+    } else {
+        None
     }
 }
 
@@ -433,10 +438,13 @@ fn execute(data: &[u8], argv: &[CString], envp: &[CString], anti: bool) -> ! {
         Err(message) => fail(&message, anti),
     };
 
-    try_exec(&file, argv, envp);
-    let memfd_failed = was_memfd;
+    let errno = try_exec(&file, argv, envp);
     drop(file);
-    if memfd_failed {
+    let memfd_denied = matches!(
+        errno,
+        Some(libc::EACCES) | Some(libc::EPERM) | Some(libc::ENOSYS)
+    );
+    if was_memfd && memfd_denied {
         if let Ok(staged) = create_staging_file(data) {
             try_exec(&staged, argv, envp);
         }
@@ -561,7 +569,9 @@ fn create_named_staged(
         // Unlink before writing so the plaintext is never reachable by name.
         if unsafe { libc::unlinkat(directory_fd, name.as_ptr(), 0) } != 0 {
             let first = std::io::Error::last_os_error();
-            if unsafe { libc::unlinkat(directory_fd, name.as_ptr(), 0) } != 0 {
+            if first.raw_os_error() == Some(libc::ENOENT) {
+                // The name is already gone; the open fd is still usable.
+            } else if unsafe { libc::unlinkat(directory_fd, name.as_ptr(), 0) } != 0 {
                 let second = std::io::Error::last_os_error();
                 unsafe {
                     libc::close(fd);
