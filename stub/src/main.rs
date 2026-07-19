@@ -573,15 +573,18 @@ fn create_named_staged(
                 // The name is already gone; the open fd is still usable.
             } else if unsafe { libc::unlinkat(directory_fd, name.as_ptr(), 0) } != 0 {
                 let second = std::io::Error::last_os_error();
-                unsafe {
-                    libc::close(fd);
+                if second.raw_os_error() != Some(libc::ENOENT) {
+                    unsafe {
+                        libc::close(fd);
+                    }
+                    return Err(format!(
+                        "cannot unlink staged payload {}: {first}; retry: {second}",
+                        directory
+                            .join(String::from_utf8_lossy(name.to_bytes()).as_ref())
+                            .display()
+                    ));
                 }
-                return Err(format!(
-                    "cannot unlink staged payload {}: {first}; retry: {second}",
-                    directory
-                        .join(String::from_utf8_lossy(name.to_bytes()).as_ref())
-                        .display()
-                ));
+                // The retry found the name already gone; the fd is still valid.
             }
         }
         let mut file = unsafe { File::from_raw_fd(fd) };
