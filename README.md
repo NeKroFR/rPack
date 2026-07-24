@@ -70,7 +70,9 @@ All multi-byte fields are little-endian. The format version is currently `2`.
 - The memfd staging path keeps the decrypted payload off disk. The fallback staging path
   (used when executable memfds are unavailable) briefly writes the plaintext as an unlinked
   file in an executable directory, so it is recoverable from the filesystem by an analyst
-  with sufficient privileges.
+  with sufficient privileges. If the OS permanently denies unlinking the staging file
+  (for example an LSM or filesystem policy), empty `.rpack-*` files may remain; the payload
+  plaintext is never written in that case.
 - The final self-hash detects accidental corruption. It is unkeyed and can be recomputed
   by anyone who modifies the file. The payload MACs are keyed with a key derived from the
   AES key; they prevent payload substitution without that key, but that key is recoverable
