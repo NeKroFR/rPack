@@ -15,9 +15,11 @@ A single packed challenge that walks through rPack's layers from the outside in:
 |---|---|
 | `challenge/rpack-challenge` | Packed challenge (anti-analysis enabled) |
 | `src/checker.c` | Inner challenge source (flag checker) |
-| `solve/inspect.py` | Trailer/format inspector (no crypto) |
-| `solve/dump.py` | Dynamic inner-ELF dumper via `/proc/<pid>/exe` |
-| `solve/solve_flag.py` | Final checker decode |
+| `solve/01_inspect.py` | Trailer/format inspector (no crypto) |
+| `solve/02_antidebug.sh` | Show the TracerPid check triggering the bait |
+| `solve/03_dump.py` | Dynamic inner-ELF dumper via `/proc/<pid>/exe` |
+| `solve/04_disasm.sh` | Inspect the dumped checker's `.text` |
+| `solve/05_solve.py` | Final checker decode |
 | `writeup.md` | Step-by-step static-then-dynamic walkthrough |
 | `slides/rpack-reversing.pdf` | Slide deck |
 
@@ -28,8 +30,12 @@ The packed challenge asks for a flag: `flag{...}`.
 ```sh
 make          # use the committed challenge (rebuild it only if missing)
 make repack   # regenerate challenge/rpack-challenge with --anti-vm
+make inspect  # trailer/format
+make antidebug # expected bait (139)
 make dump     # dynamically dump the inner ELF to inner.elf
-make demo     # run challenge, dump, and run the inner checker
+make disasm   # disassemble the dumped checker
+make flag     # recover the flag
+make demo     # run the whole chain
 ```
 
 The packer is built from the repository root with

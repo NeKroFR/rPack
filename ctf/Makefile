@@ -1,7 +1,7 @@
 RPACK ?= ../target/release/rpack
 CHALLENGE := challenge/rpack-challenge
 
-.PHONY: all packer clean distclean dump demo repack
+.PHONY: all packer clean distclean inspect antidebug dump disasm flag demo repack
 
 all: $(CHALLENGE)
 
@@ -23,14 +23,29 @@ repack: build/checker $(RPACK)
 	rm -f $(CHALLENGE)
 	$(RPACK) --anti-vm --quiet build/checker $(CHALLENGE)
 
-dump: $(CHALLENGE)
-	python3 solve/dump.py $(CHALLENGE) inner.elf
+inspect: $(CHALLENGE)
+	python3 solve/01_inspect.py $(CHALLENGE)
+
+antidebug: $(CHALLENGE)
+	./solve/02_antidebug.sh
+
+inner.elf: $(CHALLENGE)
+	python3 solve/03_dump.py $(CHALLENGE) inner.elf
+
+dump: inner.elf
+
+disasm: inner.elf
+	./solve/04_disasm.sh inner.elf
+
+flag:
+	python3 solve/05_solve.py
 
 demo: $(CHALLENGE)
-	@python3 solve/solve_flag.py
+	@python3 solve/01_inspect.py $(CHALLENGE) | sed -n '1,7p'
 	@echo 'flag{rP4ck_l4y3rs_4r3_fun}' | ./$(CHALLENGE)
-	@python3 solve/dump.py $(CHALLENGE) /tmp/rpack-inner.elf
+	@python3 solve/03_dump.py $(CHALLENGE) /tmp/rpack-inner.elf
 	@echo 'flag{rP4ck_l4y3rs_4r3_fun}' | /tmp/rpack-inner.elf
+	@python3 solve/05_solve.py
 
 clean:
 	rm -rf build inner.elf

@@ -6,6 +6,16 @@ The challenge is `challenge/rpack-challenge`, packed with anti-analysis enabled.
 will first look at everything static analysis can reach, then hit the whitebox wall,
 then pivot to dynamic extraction. Finally we reverse the inner checker.
 
+The solve is split into five stages:
+
+| Stage | Script | Purpose |
+|---|---|---|
+| 01 | `solve/01_inspect.py` | trailer, sizes, hashes, flags |
+| 02 | `solve/02_antidebug.sh` | trigger the TracerPid bait |
+| 03 | `solve/03_dump.py` | dump `/proc/<pid>/exe` without `ptrace` |
+| 04 | `solve/04_disasm.sh` | inspect the stripped checker |
+| 05 | `solve/05_solve.py` | decode the final flag |
+
 > rPack is an obfuscator. The goal is to make each layer cost time, not to provide
 > cryptographic secrecy against the machine that runs the payload.
 
@@ -66,10 +76,10 @@ reserved  4
 
 ### 1.2 Trailer
 
-`solve/inspect.py` parses the trailer without touching the crypto:
+`solve/01_inspect.py` parses the trailer without touching the crypto:
 
 ```console
-$ ./solve/inspect.py challenge/rpack-challenge
+$ ./solve/01_inspect.py challenge/rpack-challenge
 file size       : 10849169
 magic           : b'RPACK001' (ok=True)
 format version  : 2
@@ -126,8 +136,20 @@ runtime.
 ### 2.1 Anti-debug is watching
 
 The first dynamic tools we reach for are `strace` and `gdb`. Both use `ptrace`, and the
-stub checks `TracerPid` in `/proc/self/status` before decrypting. On a tracer it runs
-its bait binary:
+stub checks `TracerPid` in `/proc/self/status` before decrypting. Stage 02 wraps the
+demo:
+
+```console
+$ ./solve/02_antidebug.sh
+exit=139 (expected 139: bait after TracerPid detection)
+mprotect(...) = 0
+prctl(PR_SET_DUMPABLE, SUID_DUMP_DISABLE) = 0
+fstat(1, ...) = 0
+--- SIGSEGV {si_signo=SIGSEGV, si_code=SEGV_MAPERR, si_addr=NULL} ---
++++ killed by SIGSEGV +++
+```
+
+The same thing by hand:
 
 ```console
 $ echo 'flag{x}' | strace ./challenge/rpack-challenge
@@ -173,10 +195,10 @@ $ file /tmp/inner.elf
 /tmp/inner.elf: ELF 64-bit LSB pie executable, x86-64, ... stripped
 ```
 
-`solve/dump.py` automates this without using `ptrace`:
+`solve/03_dump.py` automates this without using `ptrace`:
 
 ```console
-$ python3 solve/dump.py challenge/rpack-challenge inner.elf
+$ python3 solve/03_dump.py challenge/rpack-challenge inner.elf
 pid=40826
 /proc/40826/exe -> /memfd:rpack-challenge (deleted)
 dumped inner.elf
@@ -210,15 +232,25 @@ $ strings inner.elf | grep -i 'flag{' || echo 'no plaintext flag'
 no plaintext flag
 ```
 
-`objdump` shows a short compare loop. The stored bytes are XOR-encoded with a 4-byte key
-and a position term `(i * 7) & 0xff`:
+Stage 04 prints the `.text` section. The checker is stripped, so there is no `<main>`
+symbol; the compare loop is visible around `0x11e4`:
 
 ```console
-$ objdump -d -M intel inner.elf | sed -n '/<main>:/,/^$/p' | head -40
+$ ./solve/04_disasm.sh inner.elf
+=== strings (no plaintext flag) ===
+no plaintext flag
+
+=== .text (first 180 instructions) ===
 ...
-xor    eax, DWORD PTR [rbp-0x...]
+11e4: add    ecx,0x7
+11e7: cmp    rax,0x1a
+11f7: xor    edx,ecx
+11f9: xor    dl,BYTE PTR [r8+rsi*1]
+11fd: cmp    dl,BYTE PTR [rbx+rax*1]
 ...
 ```
+
+The stored bytes are XOR-encoded with a 4-byte key and a position term `(i * 7) & 0xff`.
 
 The decode is:
 
@@ -233,14 +265,26 @@ print(flag.decode())
 ```
 
 ```console
-$ python3 solve/solve_flag.py
+$ python3 solve/05_solve.py
 flag{rP4ck_l4y3rs_4r3_fun}
 
 $ echo 'flag{rP4ck_l4y3rs_4r3_fun}' | ./challenge/rpack-challenge
 flag> correct
 ```
 
-`make demo` runs the whole chain: the challenge, the dynamic dump, and the final flag check.
+## 5. Reproducing it
+
+```console
+$ make inspect
+$ make antidebug        # expected 139
+$ make dump
+$ make disasm
+$ make flag
+$ make demo
+```
+
+`make demo` prints the trailer headline, runs the challenge successfully, dumps
+`/tmp/rpack-inner.elf`, runs the inner checker, and prints the flag.
 
 ---
 
