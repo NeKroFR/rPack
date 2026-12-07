@@ -64,9 +64,9 @@ All multi-byte fields are little-endian. The format version is currently `2`.
 
 ## Security model and limitations
 
-- The whitebox is a *public decryption* construction: anyone who has a packed binary can
-  run its decryptor. It raises the cost of extracting the payload, but it is not a
-  cryptographic guarantee of confidentiality. Do not treat packed binaries as secret.
+- The whitebox raises the cost of key extraction, but the decryptor is part of the packed
+  binary; it is not a cryptographic confidentiality guarantee. Do not treat packed binaries
+  as secret.
 - The memfd staging path keeps the decrypted payload off disk. The fallback staging path
   (used when executable memfds are unavailable) briefly writes the plaintext as an unlinked
   file in an executable directory, so it is recoverable from the filesystem by an analyst
@@ -75,8 +75,7 @@ All multi-byte fields are little-endian. The format version is currently `2`.
   plaintext is never written in that case.
 - The final self-hash detects accidental corruption. It is unkeyed and can be recomputed
   by anyone who modifies the file. The payload MACs are keyed with a key derived from the
-  AES key; they prevent payload substitution without that key, but that key is recoverable
-  from the packed file by design.
+  AES key; they detect payload substitution, but the whitebox is not a secrecy boundary.
 - Only Linux x86-64 (`ELFCLASS64`, `EM_X86_64`, `ET_EXEC`/`ET_DYN`) is supported.
 - The stub needs read access to its own executable (`/proc/self/exe`) and Linux `/proc`.
   It prefers executable memfds; if `memfd_create` is unavailable or denied, it stages the
