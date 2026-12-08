@@ -45,3 +45,12 @@ no plaintext flag
 $ python3 solve/05_solve.py
 flag{rP4ck_l4y3rs_4r3_fun}
 ```
+
+Stage 01 can also extract the raw sections:
+
+```sh
+python3 solve/01_inspect.py challenge/rpack-challenge --extract analysis/raw
+```
+
+The full captured outputs (trailer, extraction, strace, dump, disassembly,
+flag) and the reconstructed checker are in `ctf/analysis/`.

@@ -1,0 +1,5 @@
+$ strings challenge/rpack-challenge | grep -i "flag{"
+no plaintext flag
+
+$ strings analysis/raw/encrypted.bin | grep -i "flag{"
+no plaintext flag

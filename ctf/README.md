@@ -21,7 +21,8 @@ A single packed challenge that walks through rPack's layers from the outside in:
 | `solve/04_disasm.sh` | Inspect the dumped checker's `.text` |
 | `solve/05_solve.py` | Final checker decode |
 | `writeup.md` | Step-by-step static-then-dynamic walkthrough |
-| `slides/rpack-conference.pdf` | Slide deck |
+| `analysis/` | Real captured outputs + reconstructed checker |
+| `slides/rpack-conference.pdf` | Conference deck |
 
 The packed challenge asks for a flag: `flag{...}`.
 

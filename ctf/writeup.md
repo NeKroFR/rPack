@@ -76,26 +76,73 @@ reserved  4
 
 ### 1.2 Trailer
 
-`solve/01_inspect.py` parses the trailer without touching the crypto:
+`solve/01_inspect.py` parses the trailer without touching the crypto. It reads the
+last 32 bytes as the self-hash, the 16 bytes before that as the footer, then a 40-byte
+size table and four hashes:
+
+```python
+sizes_start = len(data) - 32 - 16 - 4*32 - 5*8
+enc, a1, a2, white, decompressed = struct.unpack(
+    "<5Q", data[sizes_start:sizes_start + 40]
+)
+white_start = sizes_start - white
+a2_start = white_start - a2
+a1_start = a2_start - a1
+enc_start = a1_start - enc
+```
+
+That subtraction chain is the whole parser. Stage 01 also extracts the raw blobs with
+`--extract analysis/raw`:
 
 ```console
-$ ./solve/01_inspect.py challenge/rpack-challenge
-file size       : 10849169
-magic           : b'RPACK001' (ok=True)
-format version  : 2
+$ ./solve/01_inspect.py challenge/rpack-challenge --extract analysis/raw
 flags           : 0x0001
-encrypted size  : 3184
-a1 size         : 4162
-a2 size         : 4162
 white size      : 8681541
 decompressed    : 14472
-original MAC    : 79b79607fb42c5e804fc0cffd850c745e7a2a58cfc29fdadb6ba2bd00d481cc4
-compressed MAC  : c44198181b7f17d1d63343d64c69922cdd1559cd20def777122d6644450a012d
-key hash        : 57c5136213d60c7edd1349c47ae042b44368fec9ca32e183b06289f809989933
-sizes MAC       : 3adab2e260e4845e0ce8eac1c24ab33a914e9e29b702abb8baede5430a98b9c2
-final self-hash : 2f50a033f88dbce7439d04833bc62d3634ec03e06ed38b465e13c621ff1c5d35
 payload starts  : 2155904
+
+SECTION OFFSETS (file offsets)
+stub/prefix           0 .. 2155904    (2155904 bytes)
+encrypted       2155904 .. 2159088    (3184 bytes)
+a1              2159088 .. 2163250    (4162 bytes)
+a2              2163250 .. 2167412    (4162 bytes)
+whitebox        2167412 .. 10848953   (8681541 bytes)
+sizes          10848953 .. 10848993    (40 bytes)
+hashes         10848993 .. 10849121   (128 bytes)
+footer         10849121 .. 10849137    (16 bytes)
+self-hash      10849137 .. 10849169    (32 bytes)
+wrote analysis/raw/encrypted.bin
+wrote analysis/raw/a1.bin
+wrote analysis/raw/a2.bin
+wrote analysis/raw/whitebox.bin
 ```
+
+The extracted blobs are not ELF files; they are raw structs. The encrypted section is
+high-entropy, and `a1` starts with a little-endian length/field header:
+
+```console
+$ file analysis/raw/*.bin
+analysis/raw/a1.bin:        data
+analysis/raw/a2.bin:        data
+analysis/raw/encrypted.bin: data
+analysis/raw/whitebox.bin:  data
+
+$ xxd -l 32 analysis/raw/encrypted.bin
+00000000: 2371 d05e f285 64aa d16f a9b0 3088 8645  #q.^..d..o..0..E
+00000010: ad33 af03 8cce 30c2 a70f 5774 a4d4 9714  .3....0...Wt....
+```
+
+Every capture is checked in under `analysis/`:
+
+| File | Contents |
+|---|---|
+| `analysis/01_inspect.txt` | trailer + offsets + extracted blobs |
+| `analysis/02_extract.txt` | `file`, `xxd`, `sha256sum` of the blobs |
+| `analysis/03_strings.txt` | no plaintext flag in packed/encrypted data |
+| `analysis/04_antidebug.txt` | real `strace` bait output |
+| `analysis/05_dump.txt` | real `/proc/<pid>/exe` dump |
+| `analysis/06_disasm.txt` | full `.text` disassembly |
+| `analysis/07_flag.txt` | solver output + challenge verification |
 
 `flags = 0x0001` confirms anti-analysis. Reading backwards:
 
@@ -136,15 +183,16 @@ runtime.
 ### 2.1 Anti-debug is watching
 
 The first dynamic tools we reach for are `strace` and `gdb`. Both use `ptrace`, and the
-stub checks `TracerPid` in `/proc/self/status` before decrypting. Stage 02 wraps the
-demo:
+stub checks `TracerPid` in `/proc/self/status` before decrypting. Stage 02 wraps the demo:
 
 ```console
 $ ./solve/02_antidebug.sh
+./solve/02_antidebug.sh: line 8: 13873 Done                    echo 'flag{x}'
+     13874 Segmentation fault      (core dumped) | strace -qq -o /tmp/rpack-antidebug.strace ./challenge/rpack-challenge
 exit=139 (expected 139: bait after TracerPid detection)
-mprotect(...) = 0
+mprotect(0x4a5000, 20480, PROT_READ)    = 0
 prctl(PR_SET_DUMPABLE, SUID_DUMP_DISABLE) = 0
-fstat(1, ...) = 0
+fstat(1, 0x7ffcdd393f50)                = 0
 --- SIGSEGV {si_signo=SIGSEGV, si_code=SEGV_MAPERR, si_addr=NULL} ---
 +++ killed by SIGSEGV +++
 ```
@@ -199,8 +247,8 @@ $ file /tmp/inner.elf
 
 ```console
 $ python3 solve/03_dump.py challenge/rpack-challenge inner.elf
-pid=40826
-/proc/40826/exe -> /memfd:rpack-challenge (deleted)
+pid=13896
+/proc/13896/exe -> /memfd:rpack-challenge (deleted)
 dumped inner.elf
 ```
 
@@ -232,27 +280,51 @@ $ strings inner.elf | grep -i 'flag{' || echo 'no plaintext flag'
 no plaintext flag
 ```
 
-Stage 04 prints the `.text` section. The checker is stripped, so there is no `<main>`
-symbol; the compare loop is visible around `0x11e4`:
+Stage 04 prints the `.text` section. There is no `<main>` symbol, but the length check
+at `0x1193` and the compare loop at `0x11c6` are visible. The full 180-instruction
+capture is in `analysis/06_disasm.txt`:
 
 ```console
 $ ./solve/04_disasm.sh inner.elf
-=== strings (no plaintext flag) ===
-no plaintext flag
-
-=== .text (first 180 instructions) ===
 ...
-11e4: add    ecx,0x7
-11e7: cmp    rax,0x1a
-11f7: xor    edx,ecx
-11f9: xor    dl,BYTE PTR [r8+rsi*1]
-11fd: cmp    dl,BYTE PTR [rbx+rax*1]
+1193: cmp    rax,0x1a              ; strlen(input) == 26
 ...
+11c6: xor    ecx,ecx
+11c8: xor    eax,eax
+11e4: add    ecx,0x7               ; i * 7
+11e7: cmp    rax,0x1a              ; loop bound
+11f7: xor    edx,ecx               ; key[i % 4] ^ (i * 7)
+11f9: xor    dl,BYTE PTR [r8+rsi*1] ; ^ encoded[i]
+11fd: cmp    dl,BYTE PTR [rbx+rax*1] ; == input[i]
 ```
 
-The stored bytes are XOR-encoded with a 4-byte key and a position term `(i * 7) & 0xff`.
+The loop is simple enough to rewrite from the disassembly. The reconstructed shape is
+in `analysis/checker_reconstructed.c`:
 
-The decode is:
+```c
+static const unsigned char enc[26] = {
+    0x3c, 0x78, 0x58, 0xee, 0x3d, 0x42, 0x4d, 0x99, 0x01, 0x47, 0x2e, 0xbd,
+    0x3a, 0x31, 0x66, 0x87, 0x59, 0x3b, 0x7d, 0x6b, 0xe5, 0xdf, 0xcb, 0x48,
+    0x9c, 0xc1,
+};
+static const unsigned char key[4] = {0x5a, 0x13, 0x37, 0x9c};
+
+int check(const char *candidate) {
+    if (strlen(candidate) != sizeof(enc)) {
+        return 0;
+    }
+    for (size_t i = 0; i < sizeof(enc); i++) {
+        unsigned char decoded =
+            enc[i] ^ key[i % 4] ^ (unsigned char)(i * 7);
+        if ((unsigned char)candidate[i] != decoded) {
+            return 0;
+        }
+    }
+    return 1;
+}
+```
+
+The solver is the inverse. `solve/05_solve.py` is the whole thing:
 
 ```python
 enc = [
@@ -260,7 +332,10 @@ enc = [
  0x3a,0x31,0x66,0x87,0x59,0x3b,0x7d,0x6b,0xe5,0xdf,0xcb,0x48,0x9c,0xc1,
 ]
 key = [0x5a,0x13,0x37,0x9c]
-flag = bytes(b ^ key[i % 4] ^ ((i * 7) & 0xff) for i, b in enumerate(enc))
+flag = bytes(
+    b ^ key[i % 4] ^ ((i * 7) & 0xff)
+    for i, b in enumerate(enc)
+)
 print(flag.decode())
 ```
 
@@ -272,7 +347,7 @@ $ echo 'flag{rP4ck_l4y3rs_4r3_fun}' | ./challenge/rpack-challenge
 flag> correct
 ```
 
-## 5. Reproducing it
+## 4. Reproducing it
 
 ```console
 $ make inspect
@@ -288,7 +363,7 @@ $ make demo
 
 ---
 
-## 4. Takeaways
+## 5. Takeaways
 
 - The static format is fully visible; only the whitebox key recovery is a hard wall.
 - The whitebox is a delay/obfuscation layer. The writeup does not rely on it being

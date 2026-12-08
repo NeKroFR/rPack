@@ -1,0 +1,19 @@
+$ file analysis/raw/*.bin
+analysis/raw/a1.bin:        data
+analysis/raw/a2.bin:        data
+analysis/raw/encrypted.bin: data
+analysis/raw/whitebox.bin:  data
+
+$ xxd -l 32 analysis/raw/encrypted.bin
+00000000: 2371 d05e f285 64aa d16f a9b0 3088 8645  #q.^..d..o..0..E
+00000010: ad33 af03 8cce 30c2 a70f 5774 a4d4 9714  .3....0...Wt....
+
+$ xxd -l 32 analysis/raw/a1.bin
+00000000: 0100 0200 0000 0000 0000 0200 0000 0000  ................
+00000010: 008f b402 0000 0000 0036 ae10 0000 0000  .........6......
+
+$ sha256sum analysis/raw/*.bin
+4d50992f31bb35c781134ea4358ce13bb40a24507ec0fc2bdd2ec374b1a92bad  analysis/raw/a1.bin
+1494de20837dfd0d28df132868287caa5aeaf6598481c277f0c6f04983c4d9f3  analysis/raw/a2.bin
+f192486054901e34e1c1d395dd00b4ce1f7de7129c8d741086c70e41bdced0f1  analysis/raw/encrypted.bin
+8fe6d167e3ca4a6eae669265b1a3652f6a61290ea16e3725dd3a1a9adf05fff0  analysis/raw/whitebox.bin

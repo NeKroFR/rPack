@@ -139,7 +139,7 @@ function arrow(s, x, y, w, color = LIME) {
     ["01", "The packer", "what rPack builds, and the design choices behind it", "03–08"],
     ["02", "The file", "stub, trailer, whitebox, payload crypto", "09–11"],
     ["03", "The runtime", "staging, anti-analysis, and the process image", "12–14"],
-    ["04", "The case study", "a CTF that walks the layers, static then dynamic", "15–20"],
+    ["04", "The case study", "a CTF that walks the layers, static then dynamic", "15–21"],
   ];
   items.forEach(([n, h, body, pages], i) => {
     const y = 1.95 + i * 1.05;
@@ -368,12 +368,27 @@ divider(15, "04 / the case study", "A CTF in six layers", "Static map, whitebox 
 // 16 — static route
 {
   const s = base(16, "04 / the case study");
-  title(s, "Static route", "Map the file, stop at the whitebox");
-  code(s, "$ ./solve/01_inspect.py challenge/rpack-challenge\nflags           : 0x0001\nencrypted size  : 3184\nwhite size      : 8681541\ndecompressed    : 14472\nfinal self-hash : 2f50a033...", 0.65, 1.9, 6.5, 2.6, 10.5);
-  text(s, "The trailer is a map, not the key. The whitebox tables are the only hard static target.", 7.5, 1.95, 5.1, 0.8, { size: 14 });
-  text(s, "There is no plaintext flag in the packed file:", 7.5, 3.0, 5.1, 0.35, { size: 14, color: MUTED });
-  code(s, "$ strings challenge/rpack-challenge | grep -i 'flag{'\nno plaintext flag", 7.5, 3.45, 5.1, 0.9, 10.5);
-  text(s, "Static analysis ends at the wall. The next move is not a better disassembler; it is a change of strategy.", 0.65, 5.2, 11.9, 0.8, { font: HFONT, size: 20, italic: true, color: LIME });
+  title(s, "Static route", "The parser is a subtraction chain");
+  code(s, `sizes_start = len(d) - 32 - 16 - 4*32 - 5*8
+enc, a1, a2, white, dec = struct.unpack(
+    "<5Q", d[sizes_start:sizes_start + 40]
+)
+white_start = sizes_start - white
+a2_start = white_start - a2
+a1_start = a2_start - a1
+enc_start = a1_start - enc`, 0.65, 1.9, 5.9, 2.7, 10.5);
+  code(s, `file size       10849169
+stub/prefix       0 .. 2155904
+encrypted   2155904 .. 2159088  (3184)
+a1          2159088 .. 2163250  (4162)
+a2          2163250 .. 2167412  (4162)
+whitebox    2167412 .. 10848953 (8681541)
+sizes      10848953 .. 10848993 (40)
+hashes     10848993 .. 10849121 (128)
+footer     10849121 .. 10849137 (16)
+self-hash  10849137 .. 10849169 (32)`, 6.8, 1.9, 5.85, 2.7, 9.5);
+  text(s, "The trailer is a map, not the key. The whitebox tables are the only hard static target.", 0.65, 4.95, 11.9, 0.5, { size: 14 });
+  text(s, "Static analysis ends at the wall. The next move is not a better disassembler; it is a change of strategy.", 0.65, 5.6, 11.9, 0.6, { font: HFONT, size: 20, italic: true, color: LIME });
 }
 
 // 17 — dynamic route
@@ -389,18 +404,58 @@ divider(15, "04 / the case study", "A CTF in six layers", "Static map, whitebox 
 // 18 — inner checker
 {
   const s = base(18, "04 / the case study");
-  title(s, "Inner checker", "Stripped .text, one XOR loop, one flag");
-  code(s, "11e4: add    ecx,0x7\n11e7: cmp    rax,0x1a\n11f7: xor    edx,ecx\n11f9: xor    dl,BYTE PTR [r8+rsi*1]\n11fd: cmp    dl,BYTE PTR [rbx+rax*1]\n\nflag = bytes(\n  b ^ key[i % 4] ^ ((i * 7) & 0xff)\n  for i, b in enumerate(enc)\n)", 0.65, 1.9, 7.0, 3.2, 10.5);
-  panel(s, 8.0, 1.9, 4.65, 3.2, PANEL2);
-  text(s, "FLAG", 8.25, 2.12, 2, 0.25, { font: CFONT, size: 9, color: RUST });
-  text(s, "flag{rP4ck_l4y3rs_4r3_fun}", 8.25, 2.5, 4.1, 0.7, { font: CFONT, size: 15, color: LIME });
-  text(s, "$ ./challenge/rpack-challenge\nflag> flag{...}\ncorrect", 8.25, 3.55, 4.1, 0.8, { font: CFONT, size: 10.5, color: TXT });
-  text(s, "No plaintext flag in the packed file or the dumped ELF.", 0.65, 5.55, 11.9, 0.4, { size: 14, color: MUTED });
+  title(s, "Inner checker", "Disassembly to reconstructed code");
+  code(s, `1193: cmp   rax,0x1a        ; strlen == 26
+11e4: add   ecx,0x7         ; i * 7
+11f7: xor   edx,ecx         ; key[i%4] ^ (i*7)
+11f9: xor   dl,[r8+rsi]     ; ^ encoded[i]
+11fd: cmp   dl,[rbx+rax]    ; == input[i]
+
+/* reconstructed */
+int check(char *s) {
+  if (strlen(s) != 26) return 0;
+  for (size_t i = 0; i < 26; i++) {
+    unsigned char d = enc[i] ^ key[i % 4]
+                    ^ (unsigned char)(i * 7);
+    if ((unsigned char)s[i] != d) return 0;
+  }
+  return 1;
+}`, 0.65, 1.9, 7.3, 3.5, 9.8);
+  panel(s, 8.2, 1.9, 4.45, 3.5, PANEL2);
+  text(s, "FLAG", 8.45, 2.12, 2, 0.25, { font: CFONT, size: 9, color: RUST });
+  text(s, "flag{rP4ck_l4y3rs_4r3_fun}", 8.45, 2.5, 4.0, 0.7, { font: CFONT, size: 14, color: LIME });
+  text(s, "$ ./challenge/rpack-challenge\nflag> flag{...}\ncorrect", 8.45, 3.7, 3.9, 0.8, { font: CFONT, size: 10, color: TXT });
+  text(s, "No plaintext flag in the packed file or the dumped ELF.", 0.65, 5.7, 11.9, 0.4, { size: 14, color: MUTED });
 }
 
-// 19 — lessons / threat model
+// 19 — solver
 {
-  const s = base(19, "05 / lessons");
+  const s = base(19, "04 / the case study");
+  title(s, "Solver", "The inverse is five lines");
+  code(s, `enc = [
+ 0x3c,0x78,0x58,0xee,0x3d,0x42,0x4d,0x99,
+ 0x01,0x47,0x2e,0xbd,0x3a,0x31,0x66,0x87,
+ 0x59,0x3b,0x7d,0x6b,0xe5,0xdf,0xcb,0x48,
+ 0x9c,0xc1,
+]
+key = [0x5a,0x13,0x37,0x9c]
+
+flag = bytes(
+    b ^ key[i % 4] ^ ((i * 7) & 0xff)
+    for i, b in enumerate(enc)
+)
+print(flag.decode())`, 0.65, 1.9, 7.0, 3.4, 10.5);
+  panel(s, 7.95, 1.9, 4.7, 3.4, PANEL2);
+  text(s, "OUTPUT", 8.2, 2.12, 2, 0.25, { font: CFONT, size: 9, color: LIME });
+  text(s, "flag{rP4ck_l4y3rs_4r3_fun}", 8.2, 2.55, 4.2, 0.7, { font: CFONT, size: 14, color: LIME });
+  text(s, "verified by the packed challenge:", 8.2, 3.5, 4.2, 0.3, { size: 11.5, color: MUTED });
+  text(s, "flag> correct", 8.2, 3.9, 4.2, 0.4, { font: CFONT, size: 12, color: TXT });
+  text(s, "All captures: ctf/analysis/", 8.2, 4.55, 4.2, 0.3, { font: CFONT, size: 9, color: DIM });
+}
+
+// 20 — lessons// 19 — lessons / threat model
+{
+  const s = base(20, "05 / lessons");
   title(s, "What rPack actually protects", "Obfuscation is a cost function, not a confidentiality boundary");
   panel(s, 0.65, 1.95, 5.85, 3.9, PANEL2);
   text(s, "IT DOES", 0.95, 2.18, 3, 0.3, { font: CFONT, size: 10, color: LIME });
@@ -423,7 +478,7 @@ divider(15, "04 / the case study", "A CTF in six layers", "Static map, whitebox 
 
 // 20 — demo / Q&A
 {
-  const s = base(20, "");
+  const s = base(21, "");
   s.addText("Demo", { x: 0.65, y: 1.15, w: 6, h: 0.3, fontFace: CFONT, fontSize: 12, color: LIME, charSpacing: 2, isTextBox: true, margin: 0 });
   s.addText("Questions", { x: 0.6, y: 1.65, w: 10, h: 0.9, fontFace: HFONT, fontSize: 56, bold: true, color: TXT, isTextBox: true, margin: 0 });
   code(s, "$ make inspect\n$ make antidebug     # expected 139\n$ make dump\n$ make disasm\n$ make flag\n$ make demo", 0.65, 3.0, 6.2, 1.9, 11);

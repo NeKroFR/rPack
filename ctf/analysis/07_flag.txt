@@ -1,0 +1,4 @@
+flag{rP4ck_l4y3rs_4r3_fun}
+
+$ echo 'flag{rP4ck_l4y3rs_4r3_fun}' | ./challenge/rpack-challenge
+flag> correct

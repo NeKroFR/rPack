@@ -1,0 +1,30 @@
+file size       : 10849169
+magic           : b'RPACK001' (ok=True)
+format version  : 2
+flags           : 0x0001
+encrypted size  : 3184
+a1 size         : 4162
+a2 size         : 4162
+white size      : 8681541
+decompressed    : 14472
+original MAC   : 79b79607fb42c5e804fc0cffd850c745e7a2a58cfc29fdadb6ba2bd00d481cc4
+compressed MAC : c44198181b7f17d1d63343d64c69922cdd1559cd20def777122d6644450a012d
+key hash       : 57c5136213d60c7edd1349c47ae042b44368fec9ca32e183b06289f809989933
+sizes MAC      : 3adab2e260e4845e0ce8eac1c24ab33a914e9e29b702abb8baede5430a98b9c2
+final self-hash : 2f50a033f88dbce7439d04833bc62d3634ec03e06ed38b465e13c621ff1c5d35
+payload starts  : 2155904
+
+SECTION OFFSETS (file offsets)
+stub/prefix           0 .. 2155904    (2155904 bytes)
+encrypted       2155904 .. 2159088    (3184 bytes)
+a1              2159088 .. 2163250    (4162 bytes)
+a2              2163250 .. 2167412    (4162 bytes)
+whitebox        2167412 .. 10848953   (8681541 bytes)
+sizes          10848953 .. 10848993   (40 bytes)
+hashes         10848993 .. 10849121   (128 bytes)
+footer         10849121 .. 10849137   (16 bytes)
+self-hash      10849137 .. 10849169   (32 bytes)
+wrote analysis/raw/encrypted.bin
+wrote analysis/raw/a1.bin
+wrote analysis/raw/a2.bin
+wrote analysis/raw/whitebox.bin
