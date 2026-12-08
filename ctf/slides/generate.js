@@ -3,18 +3,19 @@ const pptxgen = require("pptxgenjs");
 const pres = new pptxgen();
 pres.layout = "LAYOUT_WIDE";
 pres.author = "NeKroFR";
-pres.title = "Reversing rPack";
-pres.subject = "Static wall, dynamic door";
+pres.title = "rPack — An ELF Packer and the Cost of Hiding Code";
+pres.subject = "Conference talk";
 
-const BG = "F4F4F1";
-const INK = "171717";
-const MUTED = "6B6B6B";
-const RULE = "C9C7C0";
-const PANEL = "E9E8E2";
-const ACCENT = "8C1D18";
-const GREEN = "35524A";
-const CODEBG = "1C1C1C";
-const CODEFG = "E8E6DF";
+const BG = "0B0E11";
+const PANEL = "12171C";
+const PANEL2 = "171D23";
+const TXT = "E8E6E3";
+const MUTED = "8A9199";
+const DIM = "5A626B";
+const LIME = "C8F169";
+const RUST = "E07A5F";
+const BLUE = "7FB4E8";
+const BORDER = "2A3138";
 const HFONT = "Cambria";
 const BFONT = "Calibri";
 const CFONT = "Courier New";
@@ -22,12 +23,18 @@ const CFONT = "Courier New";
 function base(n, section) {
   const s = pres.addSlide();
   s.background = { color: BG };
-  s.addText(section.toUpperCase(), {
-    x: 0.65, y: 0.3, w: 8, h: 0.25, fontFace: CFONT, fontSize: 9,
-    color: ACCENT, charSpacing: 1.5, isTextBox: true, margin: 0,
+  if (section) {
+    s.addText(section.toUpperCase(), {
+      x: 0.65, y: 0.28, w: 8, h: 0.25, fontFace: CFONT, fontSize: 9,
+      color: LIME, charSpacing: 1.5, isTextBox: true, margin: 0,
+    });
+  }
+  s.addText("rPack  ·  NeKroFR", {
+    x: 0.65, y: 7.12, w: 6, h: 0.22, fontFace: CFONT, fontSize: 8.5,
+    color: DIM, isTextBox: true, margin: 0,
   });
   s.addText(String(n).padStart(2, "0"), {
-    x: 12.05, y: 7.05, w: 0.65, h: 0.25, fontFace: CFONT, fontSize: 9,
+    x: 12.0, y: 7.06, w: 0.65, h: 0.28, fontFace: CFONT, fontSize: 9,
     color: MUTED, align: "right", isTextBox: true, margin: 0,
   });
   return s;
@@ -35,12 +42,12 @@ function base(n, section) {
 
 function title(s, value, sub) {
   s.addText(value, {
-    x: 0.65, y: 0.62, w: 11.7, h: 0.8, fontFace: HFONT, fontSize: 34,
-    bold: true, color: INK, isTextBox: true, margin: 0,
+    x: 0.65, y: 0.65, w: 11.9, h: 0.8, fontFace: HFONT, fontSize: 35,
+    bold: true, color: TXT, isTextBox: true, margin: 0,
   });
   if (sub) {
     s.addText(sub, {
-      x: 0.67, y: 1.35, w: 11.5, h: 0.35, fontFace: BFONT, fontSize: 14,
+      x: 0.67, y: 1.38, w: 11.7, h: 0.35, fontFace: BFONT, fontSize: 14,
       italic: true, color: MUTED, isTextBox: true, margin: 0,
     });
   }
@@ -48,307 +55,382 @@ function title(s, value, sub) {
 
 function text(s, value, x, y, w, h, opts = {}) {
   s.addText(value, {
-    x, y, w, h,
-    fontFace: opts.font || BFONT,
-    fontSize: opts.size || 14,
-    color: opts.color || INK,
-    bold: !!opts.bold, italic: !!opts.italic,
+    x, y, w, h, fontFace: opts.font || BFONT, fontSize: opts.size || 14,
+    color: opts.color || TXT, bold: !!opts.bold, italic: !!opts.italic,
     align: opts.align || "left", valign: opts.valign || "top",
     isTextBox: true, margin: 0,
   });
 }
 
-function code(s, value, x, y, w, h, size = 11.5) {
-  s.addShape(pres.ShapeType.rect, { x, y, w, h, fill: { color: CODEBG }, line: { color: CODEBG } });
-  s.addText(value, {
-    x: x + 0.18, y: y + 0.14, w: w - 0.36, h: h - 0.28,
-    fontFace: CFONT, fontSize: size, color: CODEFG, isTextBox: true, margin: 0,
-    valign: "top",
+function panel(s, x, y, w, h, fill = PANEL) {
+  s.addShape(pres.ShapeType.rect, {
+    x, y, w, h, fill: { color: fill }, line: { color: BORDER, width: 1 },
   });
 }
 
-function block(s, x, y, w, h, fill = PANEL, line = RULE) {
-  s.addShape(pres.ShapeType.rect, { x, y, w, h, fill: { color: fill }, line: { color: line, width: 0.75 } });
-}
-
-function rule(s, x, y, w) {
-  s.addShape(pres.ShapeType.line, { x, y, w, h: 0, line: { color: RULE, width: 0.75 } });
+function code(s, value, x, y, w, h, size = 11.5) {
+  s.addShape(pres.ShapeType.rect, { x, y, w, h, fill: { color: "07090B" }, line: { color: BORDER, width: 1 } });
+  s.addText(value, {
+    x: x + 0.2, y: y + 0.15, w: w - 0.4, h: h - 0.3,
+    fontFace: CFONT, fontSize: size, color: TXT, isTextBox: true, margin: 0, valign: "top",
+  });
 }
 
 function bullets(s, items, x, y, w, h, size = 14) {
   s.addText(items.map((item) => ({ text: item, options: { bullet: true, breakLine: true } })), {
-    x, y, w, h, fontFace: BFONT, fontSize: size, color: INK,
-    isTextBox: true, margin: 0, paraSpaceAfter: 7,
+    x, y, w, h, fontFace: BFONT, fontSize: size, color: TXT,
+    isTextBox: true, margin: 0, paraSpaceAfter: 7, valign: "top",
+  });
+}
+
+function label(s, value, x, y, w, color = MUTED) {
+  s.addText(value.toUpperCase(), {
+    x, y, w, h: 0.22, fontFace: CFONT, fontSize: 8.5, color,
+    charSpacing: 1.2, isTextBox: true, margin: 0,
+  });
+}
+
+function divider(n, kicker, headingValue, blurb) {
+  const s = base(n, "");
+  s.addText(kicker, {
+    x: 0.65, y: 1.25, w: 7, h: 0.3, fontFace: CFONT, fontSize: 12,
+    color: LIME, charSpacing: 2, isTextBox: true, margin: 0,
+  });
+  s.addText(headingValue, {
+    x: 0.6, y: 1.75, w: 11.8, h: 1.1, fontFace: HFONT, fontSize: 56,
+    bold: true, color: TXT, isTextBox: true, margin: 0,
+  });
+  s.addText(blurb, {
+    x: 0.65, y: 3.15, w: 8.6, h: 0.8, fontFace: BFONT, fontSize: 20,
+    color: MUTED, isTextBox: true, margin: 0,
+  });
+  s.addText("01", {
+    x: 10.55, y: 4.4, w: 2.2, h: 1.8, fontFace: CFONT, fontSize: 100,
+    color: "1A2128", bold: true, align: "right", isTextBox: true, margin: 0,
+  });
+  return s;
+}
+
+function arrow(s, x, y, w, color = LIME) {
+  s.addShape(pres.ShapeType.line, {
+    x, y, w, h: 0, line: { color, width: 2, endArrowType: "triangle" },
   });
 }
 
 // 1 — title
 {
-  const s = base(1, "rPack CTF");
-  text(s, "Reversing", 0.7, 1.55, 8, 0.6, { font: HFONT, size: 28, color: MUTED, italic: true });
-  text(s, "rPack", 0.65, 2.05, 9, 1.2, { font: HFONT, size: 72, bold: true });
-  text(s, "A static wall, then a dynamic door", 0.7, 3.35, 10, 0.5, {
-    font: BFONT, size: 20, color: GREEN,
+  const s = base(1, "");
+  s.addText("\\x7fELF", {
+    x: 8.7, y: 1.0, w: 4.0, h: 0.8, fontFace: CFONT, fontSize: 40,
+    color: "1A2128", align: "right", isTextBox: true, margin: 0,
   });
-  code(s, "$ ./challenge/rpack-challenge\nflag> flag{...}\ncorrect", 0.7, 4.35, 7.4, 1.35, 12);
-  text(s, "rPack CTF  ·  NeKroFR", 0.7, 6.55, 6, 0.3, { font: CFONT, size: 10, color: MUTED });
-  text(s, "static  →  wall  →  dynamic  →  checker", 8.55, 6.52, 4.15, 0.3, {
-    font: CFONT, size: 9, color: MUTED, align: "right",
-  });
+  s.addText("rPack", { x: 0.65, y: 1.75, w: 8, h: 1.3, fontFace: HFONT, fontSize: 74, bold: true, color: TXT, isTextBox: true, margin: 0 });
+  s.addText("An ELF packer, and the cost of hiding code", { x: 0.7, y: 3.1, w: 10.5, h: 0.6, fontFace: BFONT, fontSize: 24, color: LIME, isTextBox: true, margin: 0 });
+  s.addText("Linux x86-64  ·  Rust  ·  whitebox key transport  ·  LZ4  ·  AES-128-CBC", { x: 0.7, y: 4.0, w: 11.5, h: 0.3, fontFace: CFONT, fontSize: 11, color: MUTED, isTextBox: true, margin: 0 });
+  s.addText("NeKroFR  ·  2026", { x: 0.7, y: 5.7, w: 6, h: 0.3, fontFace: CFONT, fontSize: 11, color: MUTED, isTextBox: true, margin: 0 });
+  s.addText("packer / CTF / reversing", { x: 8.8, y: 5.7, w: 3.9, h: 0.3, fontFace: CFONT, fontSize: 10, color: DIM, align: "right", isTextBox: true, margin: 0 });
 }
 
-// 2 — route
+// 2 — agenda
 {
-  const s = base(2, "01 / route");
-  title(s, "Five stages, one wall", "Static map first, then abandon the whitebox");
-  const steps = [
-    ["01", "inspect", "trailer + hashes"],
-    ["02", "anti-debug", "TracerPid -> bait"],
-    ["03", "dump", "/proc/<pid>/exe"],
-    ["04", "disasm", "stripped checker"],
-    ["05", "flag", "XOR decode"],
+  const s = base(2, "agenda");
+  title(s, "What this talk is", "A packer, the file it produces, and what happens when you attack it");
+  const items = [
+    ["01", "The packer", "what rPack builds, and the design choices behind it", "03–08"],
+    ["02", "The file", "stub, trailer, whitebox, payload crypto", "09–11"],
+    ["03", "The runtime", "staging, anti-analysis, and the process image", "12–14"],
+    ["04", "The case study", "a CTF that walks the layers, static then dynamic", "15–20"],
   ];
-  steps.forEach(([n, label, sub], i) => {
-    const x = 0.65 + i * 2.52;
-    block(s, x, 1.95, 2.3, 1.0, PANEL);
-    text(s, n, x + 0.18, 2.08, 0.5, 0.25, { font: CFONT, size: 9, color: ACCENT });
-    text(s, label, x + 0.55, 2.05, 1.55, 0.3, { font: BFONT, size: 14, bold: true });
-    text(s, sub, x + 0.18, 2.42, 1.95, 0.3, { font: CFONT, size: 8.5, color: MUTED });
-    if (i < steps.length - 1) {
-      s.addShape(pres.ShapeType.line, {
-        x: x + 2.34, y: 2.45, w: 0.14, h: 0, line: { color: ACCENT, width: 1, endArrowType: "triangle" },
-      });
+  items.forEach(([n, h, body, pages], i) => {
+    const y = 1.95 + i * 1.05;
+    text(s, n, 0.68, y, 0.7, 0.35, { font: CFONT, size: 12, color: LIME });
+    text(s, h, 1.5, y - 0.05, 3.6, 0.4, { font: HFONT, size: 22, bold: true });
+    text(s, body, 5.2, y, 5.8, 0.4, { size: 14, color: MUTED });
+    text(s, pages, 11.6, y, 0.9, 0.3, { font: CFONT, size: 10, color: DIM, align: "right" });
+    if (i < items.length - 1) {
+      s.addShape(pres.ShapeType.line, { x: 0.65, y: y + 0.72, w: 11.95, h: 0, line: { color: BORDER, width: 0.75 } });
     }
   });
-  text(s, "static map", 0.65, 3.45, 3.2, 0.3, { font: CFONT, size: 10, color: MUTED });
-  text(s, "whitebox wall", 4.5, 3.45, 3.2, 0.3, { font: CFONT, size: 10, color: ACCENT });
-  text(s, "dynamic route", 8.4, 3.45, 3.2, 0.3, { font: CFONT, size: 10, color: MUTED });
-  code(s, `10,849,169 bytes  ·  flags 0x0001
-8,681,541-byte whitebox
-14,472-byte inner ELF
-139 = bait after TracerPid`, 0.65, 4.05, 7.2, 1.7, 11);
-  text(s, "The whitebox is the only stage that is not a parsing exercise. We do not attack it; we change lanes.", 8.15, 4.15, 4.55, 1.3, { size: 14, color: MUTED, italic: true });
 }
 
-// 2 — artifact
-{
-  const s = base(3, "02 / the artifact");
-  title(s, "One stub, one appended payload", "No ELF surgery: the file is the stub plus data");
-  text(s, "The packed file is a static-pie ELF. The loader only sees the stub; the payload begins after it and is described by a trailer at the end of the file.", 0.65, 1.85, 6.2, 1.0, { size: 15 });
-  block(s, 7.1, 1.85, 5.55, 1.0, PANEL);
-  text(s, "LOAD segments end here", 7.3, 2.05, 3.5, 0.25, { font: CFONT, size: 10, color: MUTED });
-  text(s, "stub  ·  encrypted  ·  a1  ·  a2  ·  whitebox  ·  trailer", 7.3, 2.35, 5.1, 0.3, { font: CFONT, size: 10.5, color: INK });
-  code(s, "$ file challenge/rpack-challenge\nELF 64-bit LSB pie executable, x86-64, static-pie linked\n\n$ ls -l challenge/rpack-challenge\n-rwxr-xr-x 1 user user 10849169 ...", 0.65, 3.2, 6.2, 1.65, 11.5);
-  text(s, "The checker prompt appears before any payload bytes are visible in the file, so the stub must already reconstruct it at runtime.", 0.65, 5.55, 6.2, 0.8, { size: 14, color: MUTED, italic: true });
-}
+// 3 — divider packer
+divider(3, "01 / the packer", "What rPack is", "A behavior-preserving ELF packer with layers you can reason about.");
 
-// 3 — static intro
+// 4 — pipeline
 {
-  const s = base(4, "03 / static");
-  title(s, "First pass: strings and symbols", "Everything before the whitebox is visible");
-  bullets(s, [
-    "The binary is stripped; checker strings sit inside the encrypted payload.",
-    "\"strings\" finds the prompt only after the stub has unpacked, not in the file.",
-    "The ELF headers end before the payload; the appended region is data.",
-    "The last bytes describe sizes, hashes, and a format version.",
-  ], 0.65, 1.85, 6.3, 3.5, 15);
-  code(s, "$ strings challenge/rpack-challenge | grep -i 'flag{'\nno plaintext flag\n\n$ readelf -l challenge/rpack-challenge | head\nType  Offset ...\nLOAD  0x000000 ...", 7.2, 1.85, 5.45, 2.6, 11);
-  text(s, "Static analysis can map the container. It cannot see the inner program yet.", 0.65, 5.95, 11.9, 0.4, { size: 14, color: MUTED });
-}
-
-// 4 — trailer
-{
-  const s = base(5, "04 / static");
-  title(s, "The trailer, read backwards", "The format is deliberately simple");
-  const fields = [
-    ["magic", "8", "RPACK001"],
-    ["version", "2", "u16 = 2"],
-    ["flags", "2", "0x0001 = anti-analysis"],
-    ["encrypted", "3,184", "AES-128-CBC"],
-    ["a1 / a2", "4,162 each", "NTRU ciphertexts"],
-    ["whitebox", "8,681,541", "lookup tables"],
-    ["inner ELF", "14,472", "after LZ4"],
+  const s = base(4, "01 / the packer");
+  title(s, "What it does", "Pack, append, reconstruct, execute");
+  const boxes = [
+    ["input ELF", 0.65, 2.0, 2.35, LIME],
+    ["rpack", 3.35, 2.0, 2.1, RUST],
+    ["stub + payload", 5.85, 2.0, 2.8, LIME],
+    ["packed file", 9.0, 2.0, 3.0, BLUE],
   ];
-  fields.forEach(([name, size, note], i) => {
-    const y = 1.75 + i * 0.62;
-    text(s, name, 0.65, y, 1.55, 0.3, { font: CFONT, size: 11, color: MUTED });
-    text(s, size, 2.25, y, 1.25, 0.3, { font: CFONT, size: 11, color: ACCENT });
-    text(s, note, 3.55, y, 4.1, 0.3, { size: 12.5, color: INK });
-    if (i < fields.length - 1) rule(s, 0.65, y + 0.48, 7.4);
+  boxes.forEach(([label2, x, y, w, color]) => {
+    panel(s, x, y, w, 1.0);
+    text(s, label2, x + 0.18, y + 0.33, w - 0.36, 0.35, { font: CFONT, size: 12, color });
   });
-  code(s, "$ ./solve/01_inspect.py challenge/rpack-challenge\nflags           : 0x0001\nwhite size      : 8681541\ndecompressed    : 14472\nfinal self-hash : 2f50a033...\npayload starts  : 2155904", 8.2, 1.75, 4.45, 2.35, 9.5);
-  text(s, "Layout, sizes, and hashes are public. The AES key is not.", 8.2, 4.9, 4.4, 0.5, { size: 14, color: GREEN, italic: true });
+  arrow(s, 3.0, 2.5, 0.3);
+  arrow(s, 5.5, 2.5, 0.3);
+  arrow(s, 8.68, 2.5, 0.28);
+  label(s, "build time", 0.65, 3.2, 6, MUTED);
+  text(s, "The loader sees a static-pie stub. The payload is appended data, described by a trailer at the end of the file.", 0.65, 3.55, 11.9, 0.7, { size: 15 });
+  code(s, "$ cargo build --release --locked\n$ ./target/release/rpack input.bin output.packed\n$ ./output.packed --help", 0.65, 4.45, 6.0, 1.35, 11);
+  panel(s, 7.15, 4.45, 5.45, 1.35, PANEL2);
+  text(s, "The packer never rewrites program headers. It appends a self-describing payload and lets the stub reconstruct the original program.", 7.4, 4.68, 4.95, 0.95, { size: 13, color: MUTED });
 }
 
-// 5 — wall
+// 5 — architecture
 {
-  const s = base(6, "05 / static");
-  title(s, "The whitebox wall", "8.68 MB of tables, one missing key");
-  text(s, "The trailer gives us the AES-key hash, the MACs, and the ciphertexts. It does not give us the key.", 0.65, 1.85, 6.1, 0.9, { size: 15 });
-  text(s, "Recovering that key from the whitebox tables is the intended hard problem. We treat the whitebox as a black box and do not assume it leaks its secret. Static analysis stops here.", 0.65, 2.95, 6.1, 1.6, { size: 15 });
-  block(s, 7.05, 1.85, 5.6, 2.7, PANEL);
-  text(s, "a1 + a2 + whitebox", 7.35, 2.1, 4.5, 0.3, { font: CFONT, size: 12, color: INK });
-  s.addShape(pres.ShapeType.line, { x: 7.4, y: 2.7, w: 4.7, h: 0, line: { color: ACCENT, width: 1.5, dashType: "dash", endArrowType: "triangle" } });
-  text(s, "?", 9.45, 2.35, 0.6, 0.5, { font: HFONT, size: 30, color: ACCENT, align: "center" });
-  text(s, "AES key", 10.0, 2.48, 2.0, 0.3, { font: CFONT, size: 11, color: ACCENT });
-  text(s, "The key hash is a check, not a key.", 7.35, 3.05, 4.9, 0.3, { size: 12.5, color: MUTED });
-  text(s, "Static analysis has a map, not the plaintext.", 7.35, 3.65, 4.9, 0.6, { size: 13, color: MUTED, italic: true });
-  text(s, "The program still has to run somewhere.", 0.65, 5.55, 11.8, 0.5, { font: HFONT, size: 24, color: GREEN, italic: true });
+  const s = base(5, "01 / the packer");
+  title(s, "Five crates, one job", "Keep the crypto, the runtime, and the format independent");
+  panel(s, 0.65, 1.95, 2.35, 1.0);
+  text(s, "rpack", 0.85, 2.12, 1.9, 0.3, { font: CFONT, size: 13, color: RUST });
+  text(s, "packer + writer", 0.85, 2.5, 1.9, 0.3, { size: 11.5, color: MUTED });
+  panel(s, 3.35, 1.95, 2.35, 1.0);
+  text(s, "stub", 3.55, 2.12, 1.9, 0.3, { font: CFONT, size: 13, color: LIME });
+  text(s, "self-reading runtime", 3.55, 2.5, 1.9, 0.3, { size: 11.5, color: MUTED });
+  panel(s, 0.65, 3.55, 5.05, 0.95);
+  text(s, "SHARED CRATES", 0.85, 3.72, 2.5, 0.22, { font: CFONT, size: 8.5, color: MUTED });
+  text(s, "aes  ·  whitebox  ·  checksum", 0.85, 4.02, 4.6, 0.3, { font: CFONT, size: 13, color: BLUE });
+  s.addShape(pres.ShapeType.line, { x: 1.82, y: 2.95, w: 0, h: 0.55, line: { color: LIME, width: 1.5, endArrowType: "triangle" } });
+  s.addShape(pres.ShapeType.line, { x: 4.52, y: 2.95, w: 0, h: 0.55, line: { color: LIME, width: 1.5, endArrowType: "triangle" } });
+  panel(s, 6.2, 1.95, 5.6, 2.55, PANEL2);
+  text(s, "Why split them", 6.45, 2.18, 3.4, 0.3, { font: CFONT, size: 10, color: LIME });
+  text(s, "The packer and stub share the format and crypto crates, so the wire layout cannot drift. Each layer is testable in isolation.", 6.45, 2.55, 5.1, 1.55, { size: 13.5 });
+  text(s, "The stub is a separate release build: static-pie, stripped, with its own C bait binary.", 0.65, 5.0, 11.9, 0.5, { size: 14, color: MUTED });
 }
 
-// 6 — pivot
+// 6 — file format
 {
-  const s = base(7, "06 / pivot");
-  text(s, "Change the question", 0.7, 1.8, 10, 0.7, { font: HFONT, size: 40, bold: true });
-  text(s, "Instead of inverting the whitebox, observe the program after it has already done the work.", 0.7, 2.7, 9.0, 1.2, { size: 20, color: MUTED });
-  text(s, "The payload must be executable on this machine. The runtime is the next layer.", 0.7, 4.15, 9.5, 0.8, { size: 18, color: GREEN });
-  text(s, "→ run it, do not trace it", 0.7, 5.35, 7, 0.4, { font: CFONT, size: 13, color: ACCENT });
-}
-
-// 7 — anti-debug
-{
-  const s = base(8, "07 / dynamic");
-  title(s, "Anti-debug is the first obstacle", "ptrace is visible, normal execution is not");
-  code(s, "$ echo 'flag{x}' | strace ./challenge/rpack-challenge\n...\n--- SIGSEGV {si_addr=NULL} ---\n+++ killed by SIGSEGV +++\n$ echo $?\n139", 0.65, 1.85, 6.3, 2.0, 11.5);
-  text(s, "The stub reads TracerPid from /proc/self/status. A tracer adds weight 3.0, and the threshold is 3.0. It runs the bait binary before decrypting.", 7.2, 1.85, 5.45, 2.1, { size: 14.5 });
-  text(s, "This catches strace, gdb, and most ptrace-based tooling. It does not catch a normal launch followed by a /proc read.", 7.2, 4.15, 5.45, 1.3, { size: 14.5, color: GREEN });
-  text(s, "Anti-debug is a gate, not a wall.", 0.65, 5.55, 7, 0.4, { font: HFONT, size: 22, italic: true, color: MUTED });
-}
-
-// 8 — anti-vm
-{
-  const s = base(9, "08 / dynamic");
-  title(s, "Anti-VM is environment-dependent", "Why the challenge belongs on bare metal");
-  text(s, "The anti-analysis build checks several host signals. A VM or CI runner can cross the threshold even without a debugger.", 0.65, 1.85, 6.0, 0.9, { size: 15 });
-  const checks = [
-    ["hypervisor flag", "1.5"],
-    ["CPUID hypervisor", "1.5"],
-    ["virtio / vm files", "1.0"],
-    ["physical NIC MAC", "1.0"],
-    ["disk / partitions", "1.0"],
-    ["TracerPid", "3.0"],
+  const s = base(6, "02 / the file");
+  title(s, "The packed file", "Read it backwards: sizes, hashes, footer");
+  const segments = [
+    ["stub", 0.65, 2.0, 1.55, MUTED],
+    ["encrypted", 2.2, 2.0, 1.15, BLUE],
+    ["a1", 3.35, 2.0, 0.65, BLUE],
+    ["a2", 4.0, 2.0, 0.65, BLUE],
+    ["whitebox", 4.65, 2.0, 4.9, LIME],
+    ["sizes", 9.55, 2.0, 0.75, RUST],
+    ["hashes", 10.3, 2.0, 0.95, RUST],
+    ["footer", 11.25, 2.0, 0.75, RUST],
+    ["hash", 12.0, 2.0, 0.55, RUST],
   ];
-  checks.forEach(([name, weight], i) => {
-    const y = 2.95 + i * 0.52;
-    text(s, name, 0.65, y, 4.2, 0.3, { font: CFONT, size: 11, color: INK });
-    text(s, weight, 4.9, y, 0.8, 0.3, { font: CFONT, size: 11, color: ACCENT, align: "right" });
-    rule(s, 0.65, y + 0.4, 5.0);
+  segments.forEach(([label2, x, y, w, color]) => {
+    panel(s, x, y, w, 0.95);
+    text(s, label2, x, y + 0.31, w, 0.28, { font: CFONT, size: 10.5, color, align: "center" });
   });
-  code(s, "threshold: 3.0\n\nbare metal: 0.0  → runs\ncloud VM:   3.0  → bait", 7.1, 1.85, 5.5, 2.6, 12);
-  text(s, "The same binary can behave differently on the analyst's own laptop and on a hosted runner. That is a deliberate tradeoff, not a bug.", 7.1, 4.75, 5.5, 1.3, { size: 14.5, color: MUTED });
-}
-
-// 9 — dynamic extraction
-{
-  const s = base(10, "09 / dynamic");
-  title(s, "Run it, then read /proc", "No tracer, no anti-debug trip");
-  code(s, "$ mkfifo /tmp/in\n$ ( sleep 30 > /tmp/in ) &\n$ ./challenge/rpack-challenge < /tmp/in &\n$ pid=$!\n$ readlink /proc/$pid/exe\n/memfd:rpack-challenge (deleted)\n$ cp /proc/$pid/exe inner.elf", 0.65, 1.85, 6.4, 2.95, 11.5);
-  text(s, "The memfd is sealed and close-on-exec, so it is not in /proc/<pid>/fd. The running image is still reachable through /proc/<pid>/exe.", 7.3, 1.85, 5.3, 1.5, { size: 14.5 });
-  text(s, "This bypasses anti-debug without patching a single check: no ptrace is used.", 7.3, 3.55, 5.3, 0.8, { size: 14.5, color: GREEN });
-  text(s, "dump.py automates the same sequence.", 7.3, 4.6, 5.3, 0.4, { size: 13, color: MUTED, italic: true });
-  text(s, "The runtime is the easiest layer to defeat because the plaintext must exist.", 0.65, 5.95, 11.9, 0.5, { size: 15, color: MUTED });
-}
-
-// 10 — inner checker
-{
-  const s = base(11, "10 / inner");
-  title(s, "The inner checker", "A short compare loop and a position-dependent XOR");
-  code(s, "enc = [0x3c,0x78,0x58,0xee, ...]\nkey = [0x5a,0x13,0x37,0x9c]\n\nflag = bytes(\n    b ^ key[i % 4] ^ ((i * 7) & 0xff)\n    for i, b in enumerate(enc)\n)", 0.65, 1.85, 6.4, 2.45, 12);
-  bullets(s, [
-    "objdump shows a byte-by-byte comparison.",
-    "The stored array is XOR-encoded; no plaintext flag in the dumped ELF.",
-    "The 4-byte key and position term are visible in the check loop.",
-  ], 0.65, 5.0, 6.4, 1.5, 14);
-  block(s, 7.4, 1.85, 5.25, 2.85, PANEL);
-  text(s, "FLAG", 7.7, 2.1, 2, 0.25, { font: CFONT, size: 10, color: ACCENT });
-  text(s, "flag{rP4ck_l4y3rs_4r3_fun}", 7.7, 2.55, 4.6, 0.8, { font: CFONT, size: 16, color: GREEN });
-  text(s, "feed it back:", 7.7, 3.65, 3, 0.3, { size: 12, color: MUTED });
-  text(s, "$ echo 'flag{...}' | ./challenge/rpack-challenge\nflag> correct", 7.7, 3.98, 4.6, 0.8, { font: CFONT, size: 10.5, color: INK });
-}
-
-// 11 — protections
-{
-  const s = base(12, "11 / protections");
-  title(s, "What the runtime actually protects", "Each check costs something; none hides a running image");
+  text(s, "10,849,169 bytes  ·  the whitebox is 8,681,541 of them  ·  schematic, not to scale", 0.65, 3.12, 11.9, 0.3, { font: CFONT, size: 10, color: MUTED });
   const rows = [
-    ["anti-debug", "TracerPid + bait", "normal launch + /proc"],
-    ["anti-VM", "hypervisor, CPUID, NIC, disk", "bare metal or spoofed host"],
-    ["memfd", "sealed, CLOEXEC", "/proc/<pid>/exe"],
-    ["integrity", "self-hash, keyed MACs", "dump after decryption"],
+    ["footer", "magic RPACK001 · version 2 · flags · reserved"],
+    ["hashes", "original MAC · compressed MAC · key hash · sizes MAC"],
+    ["sizes", "encrypted · a1 · a2 · whitebox · decompressed"],
+    ["whitebox", "a1 + a2 + 512×32×32 lookup tables"],
+    ["payload", "AES-128-CBC( LZ4( original ELF ) )"],
   ];
-  text(s, "CHECK", 0.65, 1.75, 2.4, 0.25, { font: CFONT, size: 9, color: MUTED });
-  text(s, "WHAT IT STOPS", 3.25, 1.75, 4.3, 0.25, { font: CFONT, size: 9, color: MUTED });
-  text(s, "WHAT IT DOES NOT STOP", 8.35, 1.75, 4.3, 0.25, { font: CFONT, size: 9, color: MUTED });
-  rule(s, 0.65, 2.05, 11.9);
-  rows.forEach(([a, b, c], i) => {
-    const y = 2.2 + i * 0.78;
-    text(s, a, 0.65, y, 2.4, 0.3, { font: CFONT, size: 11, color: INK });
-    text(s, b, 3.25, y, 4.8, 0.3, { size: 12.5, color: INK });
-    text(s, c, 8.35, y, 4.3, 0.3, { size: 12.5, color: ACCENT });
-    rule(s, 0.65, y + 0.58, 11.9);
+  rows.forEach(([k, v], i) => {
+    const y = 3.65 + i * 0.55;
+    text(s, k, 0.65, y, 1.55, 0.3, { font: CFONT, size: 10.5, color: LIME });
+    text(s, v, 2.35, y, 10.2, 0.3, { size: 13.5, color: TXT });
+    if (i < rows.length - 1) s.addShape(pres.ShapeType.line, { x: 0.65, y: y + 0.43, w: 11.9, h: 0, line: { color: BORDER, width: 0.5 } });
   });
-  text(s, "The conclusion is structural: a local payload must be executable, so the running image is reachable.", 0.65, 5.85, 11.9, 0.5, { size: 14, color: MUTED, italic: true });
 }
 
-// 11 — what each layer bought
+// 7 — design decisions
 {
-  const s = base(13, "12 / accounting");
-  title(s, "What each layer actually bought", "Cost, and the cheapest way around it");
+  const s = base(7, "01 / the packer");
+  title(s, "Four design decisions", "Each one buys something and gives something up");
   const rows = [
-    ["stub + append", "hides the payload from the loader", "read /proc/<pid>/exe"],
-    ["RPACK001 trailer", "public format, authenticated sizes", "parse it; no secret"],
-    ["whitebox", "delays key recovery", "do not attack it statically"],
-    ["CBC + MACs", "tamper/corruption detection", "dump the already-decrypted image"],
-    ["anti-debug", "stops tracers", "launch normally, no ptrace"],
-    ["anti-VM", "raises cost in cloud/VM", "run on bare metal"],
+    ["Append, don’t rewrite", "No ELF surgery; the loader only sees the stub.", "The payload is visible as trailing data."],
+    ["Static-pie stub", "No loader or libc dependency; cheap to ship.", "Larger output; /proc is required."],
+    ["Whitebox key transport", "Raises the cost of key extraction.", "The decryptor ships with the file."],
+    ["Opt-in anti-analysis", "No false positives by default.", "Cloud/VM checks are best-effort."],
   ];
-  text(s, "LAYER", 0.65, 1.75, 3.0, 0.25, { font: CFONT, size: 9, color: MUTED });
-  text(s, "WHAT IT BUYS", 3.8, 1.75, 5.0, 0.25, { font: CFONT, size: 9, color: MUTED });
-  text(s, "CHEAPEST BYPASS", 8.8, 1.75, 3.9, 0.25, { font: CFONT, size: 9, color: MUTED });
-  rule(s, 0.65, 2.05, 12.1);
+  text(s, "DECISION", 0.65, 1.72, 3.0, 0.25, { font: CFONT, size: 9, color: MUTED });
+  text(s, "WHAT IT BUYS", 4.0, 1.72, 4.1, 0.25, { font: CFONT, size: 9, color: MUTED });
+  text(s, "WHAT IT COSTS", 8.45, 1.72, 4.1, 0.25, { font: CFONT, size: 9, color: MUTED });
+  s.addShape(pres.ShapeType.line, { x: 0.65, y: 2.02, w: 11.9, h: 0, line: { color: BORDER, width: 0.75 } });
   rows.forEach(([a, b, c], i) => {
-    const y = 2.2 + i * 0.7;
-    text(s, a, 0.65, y, 3.0, 0.3, { font: CFONT, size: 10.5, color: INK });
-    text(s, b, 3.8, y, 4.8, 0.3, { size: 12.5, color: INK });
-    text(s, c, 8.8, y, 3.9, 0.3, { size: 12.5, color: ACCENT });
-    rule(s, 0.65, y + 0.55, 12.1);
+    const y = 2.18 + i * 1.05;
+    text(s, a, 0.65, y, 3.1, 0.55, { font: HFONT, size: 17, bold: true, color: TXT });
+    text(s, b, 4.0, y, 4.15, 0.6, { size: 13, color: TXT });
+    text(s, c, 8.45, y, 4.1, 0.6, { size: 13, color: RUST });
+    if (i < rows.length - 1) s.addShape(pres.ShapeType.line, { x: 0.65, y: y + 0.8, w: 11.9, h: 0, line: { color: BORDER, width: 0.5 } });
   });
 }
 
-// 13 — reproduce
-{
-  const s = base(14, "13 / reproduce");
-  title(s, "Run it yourself", "Five stages, one make target");
-  code(s, `$ make inspect
-$ make antidebug   # expected 139
-$ make dump
-$ make disasm
-$ make flag
+// 8 — divider file
+divider(8, "02 / the file", "Six layers", "Each layer has a different failure mode — and a different bypass.");
 
-$ make demo`, 0.65, 1.85, 6.4, 3.1, 12);
-  text(s, "Stage 02 is expected to crash. That is the check working.", 7.35, 1.9, 5.2, 0.7, { size: 14 });
-  text(s, "Stage 03 uses no ptrace, so it does not trip the check.", 7.35, 2.75, 5.2, 0.7, { size: 14 });
-  text(s, "The final flag is printed by stage 05 and by the inner checker.", 7.35, 3.6, 5.2, 0.7, { size: 14 });
-  text(s, "The challenge is anti-VM on purpose; use bare metal.", 7.35, 4.55, 5.2, 0.7, { size: 13, color: MUTED, italic: true });
+// 9 — stub + trailer
+{
+  const s = base(9, "02 / the file");
+  title(s, "Layer 1 — the stub and the trailer", "The loader sees almost nothing");
+  code(s, "$ file challenge/rpack-challenge\nELF 64-bit LSB pie, x86-64, static-pie, stripped\n\n$ ./solve/01_inspect.py challenge/rpack-challenge\nmagic           : b'RPACK001' (ok=True)\nformat version  : 2\nflags           : 0x0001\nencrypted size  : 3184\nwhite size      : 8681541\ndecompressed    : 14472", 0.65, 1.9, 6.5, 2.65, 10.5);
+  bullets(s, [
+    "The stub reads /proc/self/exe; the payload is appended data.",
+    "Sizes and hashes are little-endian at the end of the file.",
+    "flags=0x0001 means the challenge has anti-analysis enabled.",
+    "Nothing in the ELF program headers points at the payload.",
+  ], 7.5, 1.95, 5.1, 3.3, 14);
+  text(s, "The format is public and fully reversible. That is intentional.", 0.65, 5.75, 11.9, 0.45, { size: 14, color: MUTED, italic: true });
 }
 
-// 14 — takeaways
+// 10 — whitebox wall
 {
-  const s = base(15, "14 / takeaways");
-  title(s, "The packer moves the problem", "It does not remove it");
-  const items = [
-    ["01", "The format is visible; only the whitebox is a hard static wall."],
-    ["02", "Anti-debug stops tracers, not a normal launch."],
-    ["03", "A decrypted payload must exist in the running process."],
-    ["04", "Real secrecy/tamper-proofing needs a server or a TEE."],
+  const s = base(10, "02 / the file");
+  title(s, "Layer 2 — the whitebox wall", "8.68 MB of tables, one missing key");
+  text(s, "The trailer gives us the AES-key hash, the MACs, and the ciphertexts. It does not give us the key.", 0.65, 1.9, 6.1, 0.8, { size: 15 });
+  text(s, "Recovering the key from the tables is the intended hard problem. We treat the whitebox as a black box and do not assume it leaks its secret. Static analysis stops here.", 0.65, 2.9, 6.1, 1.4, { size: 15 });
+  panel(s, 7.1, 1.9, 5.55, 2.65, PANEL);
+  text(s, "a1 + a2 + whitebox", 7.4, 2.15, 4.6, 0.3, { font: CFONT, size: 12 });
+  s.addShape(pres.ShapeType.line, { x: 7.45, y: 2.75, w: 4.6, h: 0, line: { color: RUST, width: 1.5, dashType: "dash", endArrowType: "triangle" } });
+  text(s, "?", 9.45, 2.4, 0.6, 0.5, { font: HFONT, size: 30, color: RUST, align: "center" });
+  text(s, "AES key", 10.0, 2.52, 2, 0.3, { font: CFONT, size: 11, color: RUST });
+  text(s, "key hash = a check, not a key", 7.4, 3.2, 4.8, 0.3, { size: 12.5, color: MUTED });
+  text(s, "The program still has to run somewhere.", 0.65, 5.5, 11.9, 0.5, { font: HFONT, size: 24, italic: true, color: LIME });
+}
+
+// 11 — payload crypto
+{
+  const s = base(11, "02 / the file");
+  title(s, "Layer 3 — payload crypto", "After the key: CBC, MACs, LZ4");
+  const stages = [
+    ["AES-128-CBC", "IV + ciphertext → compressed bytes", 0.65],
+    ["BLAKE3 MACs", "sizes → compressed → original", 4.55],
+    ["LZ4", "compressed → inner ELF", 8.45],
   ];
-  items.forEach(([n, body], i) => {
-    const y = 1.95 + i * 1.0;
-    text(s, n, 0.7, y, 0.6, 0.35, { font: CFONT, size: 12, color: ACCENT });
-    text(s, body, 1.45, y - 0.05, 10.9, 0.7, { font: BFONT, size: 18 });
+  stages.forEach(([h, body, x], i) => {
+    panel(s, x, 1.95, 3.7, 1.55);
+    text(s, h, x + 0.2, 2.17, 3.3, 0.3, { font: CFONT, size: 12.5, color: LIME });
+    text(s, body, x + 0.2, 2.58, 3.3, 0.7, { size: 13.5 });
+    if (i < 2) arrow(s, x + 3.75, 2.72, 0.3);
   });
-  text(s, "flag{rP4ck_l4y3rs_4r3_fun}", 0.7, 6.45, 7.5, 0.4, { font: CFONT, size: 14, color: GREEN });
-  text(s, "Thanks.", 10.8, 6.4, 1.8, 0.4, { font: HFONT, size: 18, italic: true, color: MUTED, align: "right" });
+  code(s, "sizes MAC ok\ncompressed MAC ok (3163 bytes)\noriginal MAC ok\nwrote inner.elf (14472 bytes)", 0.65, 4.0, 6.4, 1.55, 11.5);
+  text(s, "The MAC key is derived from the recovered payload key. This detects tampering and size forgery; it is not an independent secrecy boundary.", 7.35, 4.05, 5.2, 1.4, { size: 14, color: MUTED });
 }
 
-pres.writeFile({ fileName: "/tmp/opencode/rp-slides/rpack-reversing.pptx" }).then(() => console.log("wrote"));
+// 12 — divider runtime
+divider(12, "03 / the runtime", "The process image", "Staging, checks, and the bare fact that the plaintext must exist.");
+
+// 13 — staging
+{
+  const s = base(13, "03 / the runtime");
+  title(s, "Layer 4 — staging and exec", "Prefer a memfd; fall back to unlinked files");
+  panel(s, 0.65, 1.95, 2.2, 1.15);
+  text(s, "decrypt", 0.85, 2.15, 1.9, 0.3, { font: CFONT, size: 12, color: BLUE });
+  text(s, "payload in memory", 0.85, 2.52, 1.8, 0.4, { size: 11.5, color: MUTED });
+  panel(s, 3.35, 1.95, 4.35, 1.15);
+  text(s, "stage", 3.55, 2.15, 3.9, 0.3, { font: CFONT, size: 12, color: LIME });
+  text(s, "memfd (preferred)  ·  O_TMPFILE  ·  named+unlink", 3.55, 2.52, 3.95, 0.4, { size: 11.5, color: MUTED });
+  panel(s, 8.25, 1.95, 3.0, 1.15);
+  text(s, "exec", 8.45, 2.15, 2.6, 0.3, { font: CFONT, size: 12, color: LIME });
+  text(s, "fexecve / execveat", 8.45, 2.52, 2.6, 0.4, { size: 11.5, color: MUTED });
+  arrow(s, 2.9, 2.52, 0.35);
+  arrow(s, 7.78, 2.52, 0.4);
+  text(s, "The memfd path keeps plaintext off disk. If executable memfds are denied, the stub stages an unlinked O_TMPFILE or named-first-then-unlinked file in an exec-capable directory.", 0.65, 3.5, 11.9, 0.8, { size: 14 });
+  code(s, "memfd_create(MFD_EXEC | MFD_CLOEXEC)\n  → write → F_ADD_SEALS\n  → fexecve(fd, argv, envp)\n\nfallback: O_TMPFILE / named+unlink → /proc/self/fd", 0.65, 4.55, 6.5, 1.55, 11);
+  text(s, "The stub never rewrites argv or the environment; the payload sees the original arguments and envp.", 7.4, 4.65, 5.1, 0.9, { size: 14, color: MUTED });
+}
+
+// 14 — anti-analysis
+{
+  const s = base(14, "03 / the runtime");
+  title(s, "Layer 5 — anti-analysis", "Opt-in, weighted, and deliberately imperfect");
+  const rows = [
+    ["TracerPid", "3.0", "strace / gdb / ptrace"],
+    ["hypervisor flag", "1.5", "/proc/cpuinfo"],
+    ["CPUID hypervisor", "1.5", "leaf 1, ECX bit 31"],
+    ["virtio / VM files", "1.0", "/sys, /dev"],
+    ["physical NIC MAC", "1.0", "52:54:00 and friends"],
+    ["disk / partitions", "1.0", "vda / xvda"],
+  ];
+  text(s, "SIGNAL", 0.65, 1.75, 3.5, 0.25, { font: CFONT, size: 9, color: MUTED });
+  text(s, "WEIGHT", 4.55, 1.75, 1.2, 0.25, { font: CFONT, size: 9, color: MUTED });
+  text(s, "SOURCE", 6.0, 1.75, 3.5, 0.25, { font: CFONT, size: 9, color: MUTED });
+  s.addShape(pres.ShapeType.line, { x: 0.65, y: 2.05, w: 8.2, h: 0, line: { color: BORDER, width: 0.75 } });
+  rows.forEach(([a, b, c], i) => {
+    const y = 2.2 + i * 0.62;
+    text(s, a, 0.65, y, 3.5, 0.3, { font: CFONT, size: 11, color: TXT });
+    text(s, b, 4.55, y, 1.0, 0.3, { font: CFONT, size: 11, color: RUST });
+    text(s, c, 6.0, y, 3.0, 0.3, { size: 12.5, color: MUTED });
+    if (i < rows.length - 1) s.addShape(pres.ShapeType.line, { x: 0.65, y: y + 0.48, w: 8.2, h: 0, line: { color: BORDER, width: 0.4 } });
+  });
+  panel(s, 9.3, 1.9, 3.35, 2.25, PANEL2);
+  text(s, "threshold 3.0", 9.55, 2.12, 2.9, 0.3, { font: CFONT, size: 12, color: LIME });
+  text(s, "bare metal: 0.0 → runs\ncloud VM: 3.0 → bait", 9.55, 2.55, 2.9, 0.9, { font: CFONT, size: 11 });
+  text(s, "Best-effort, not a cryptographic control. The challenge is anti-VM on purpose.", 9.3, 4.45, 3.4, 1.2, { size: 12.5, color: MUTED });
+}
+
+// 15 — divider case study
+divider(15, "04 / the case study", "A CTF in six layers", "Static map, whitebox wall, dynamic door, inner checker.");
+
+// 16 — static route
+{
+  const s = base(16, "04 / the case study");
+  title(s, "Static route", "Map the file, stop at the whitebox");
+  code(s, "$ ./solve/01_inspect.py challenge/rpack-challenge\nflags           : 0x0001\nencrypted size  : 3184\nwhite size      : 8681541\ndecompressed    : 14472\nfinal self-hash : 2f50a033...", 0.65, 1.9, 6.5, 2.6, 10.5);
+  text(s, "The trailer is a map, not the key. The whitebox tables are the only hard static target.", 7.5, 1.95, 5.1, 0.8, { size: 14 });
+  text(s, "There is no plaintext flag in the packed file:", 7.5, 3.0, 5.1, 0.35, { size: 14, color: MUTED });
+  code(s, "$ strings challenge/rpack-challenge | grep -i 'flag{'\nno plaintext flag", 7.5, 3.45, 5.1, 0.9, 10.5);
+  text(s, "Static analysis ends at the wall. The next move is not a better disassembler; it is a change of strategy.", 0.65, 5.2, 11.9, 0.8, { font: HFONT, size: 20, italic: true, color: LIME });
+}
+
+// 17 — dynamic route
+{
+  const s = base(17, "04 / the case study");
+  title(s, "Dynamic route", "Anti-debug catches tracers; it does not catch /proc");
+  code(s, "$ ./solve/02_antidebug.sh\n--- SIGSEGV {si_addr=NULL} ---\n+++ killed by SIGSEGV +++\nexit=139\n\n$ python3 solve/03_dump.py challenge/rpack-challenge inner.elf\npid=40826\n/proc/40826/exe -> /memfd:rpack-challenge (deleted)\ndumped inner.elf", 0.65, 1.9, 7.4, 2.7, 10.5);
+  text(s, "TracerPid has weight 3.0: any ptrace tool hits the threshold and runs the bait binary.", 8.4, 1.95, 4.3, 1.0, { size: 13.5 });
+  text(s, "A normal launch plus /proc/<pid>/exe uses no ptrace. The running image is readable even though the memfd fd is sealed and CLOEXEC.", 8.4, 3.1, 4.3, 1.5, { size: 13.5, color: LIME });
+  text(s, "The payload must be executable on this machine. That is the structural limit.", 0.65, 5.75, 11.9, 0.6, { font: HFONT, size: 20, italic: true, color: MUTED });
+}
+
+// 18 — inner checker
+{
+  const s = base(18, "04 / the case study");
+  title(s, "Inner checker", "Stripped .text, one XOR loop, one flag");
+  code(s, "11e4: add    ecx,0x7\n11e7: cmp    rax,0x1a\n11f7: xor    edx,ecx\n11f9: xor    dl,BYTE PTR [r8+rsi*1]\n11fd: cmp    dl,BYTE PTR [rbx+rax*1]\n\nflag = bytes(\n  b ^ key[i % 4] ^ ((i * 7) & 0xff)\n  for i, b in enumerate(enc)\n)", 0.65, 1.9, 7.0, 3.2, 10.5);
+  panel(s, 8.0, 1.9, 4.65, 3.2, PANEL2);
+  text(s, "FLAG", 8.25, 2.12, 2, 0.25, { font: CFONT, size: 9, color: RUST });
+  text(s, "flag{rP4ck_l4y3rs_4r3_fun}", 8.25, 2.5, 4.1, 0.7, { font: CFONT, size: 15, color: LIME });
+  text(s, "$ ./challenge/rpack-challenge\nflag> flag{...}\ncorrect", 8.25, 3.55, 4.1, 0.8, { font: CFONT, size: 10.5, color: TXT });
+  text(s, "No plaintext flag in the packed file or the dumped ELF.", 0.65, 5.55, 11.9, 0.4, { size: 14, color: MUTED });
+}
+
+// 19 — lessons / threat model
+{
+  const s = base(19, "05 / lessons");
+  title(s, "What rPack actually protects", "Obfuscation is a cost function, not a confidentiality boundary");
+  panel(s, 0.65, 1.95, 5.85, 3.9, PANEL2);
+  text(s, "IT DOES", 0.95, 2.18, 3, 0.3, { font: CFONT, size: 10, color: LIME });
+  bullets(s, [
+    "Raise the cost of casual reverse engineering.",
+    "Preserve argv/env/exit behavior for real binaries.",
+    "Detect corruption and payload substitution.",
+    "Make key extraction slower than reading a key file.",
+  ], 0.95, 2.58, 5.2, 2.9, 14);
+  panel(s, 6.85, 1.95, 5.8, 3.9, PANEL2);
+  text(s, "IT DOES NOT", 7.15, 2.18, 3, 0.3, { font: CFONT, size: 10, color: RUST });
+  bullets(s, [
+    "Hide the payload from the machine executing it.",
+    "Provide confidentiality against the recipient.",
+    "Resist a patched stub or a memory dump.",
+    "Guarantee security on a hostile host.",
+  ], 7.15, 2.58, 5.1, 2.9, 14);
+  text(s, "Real secrecy or tamper-proofing needs a server-side execution model or a TEE with attestation.", 0.65, 6.15, 11.9, 0.5, { size: 15, color: MUTED });
+}
+
+// 20 — demo / Q&A
+{
+  const s = base(20, "");
+  s.addText("Demo", { x: 0.65, y: 1.15, w: 6, h: 0.3, fontFace: CFONT, fontSize: 12, color: LIME, charSpacing: 2, isTextBox: true, margin: 0 });
+  s.addText("Questions", { x: 0.6, y: 1.65, w: 10, h: 0.9, fontFace: HFONT, fontSize: 56, bold: true, color: TXT, isTextBox: true, margin: 0 });
+  code(s, "$ make inspect\n$ make antidebug     # expected 139\n$ make dump\n$ make disasm\n$ make flag\n$ make demo", 0.65, 3.0, 6.2, 1.9, 11);
+  text(s, "github.com/NeKroFR/rPack", 7.3, 3.05, 5.2, 0.4, { font: CFONT, size: 13, color: LIME });
+  text(s, "ctf/README.md  ·  writeup.md  ·  slides/rpack-conference.pdf", 7.3, 3.55, 5.2, 0.4, { font: CFONT, size: 9.5, color: MUTED });
+  text(s, "Thanks.", 7.3, 4.8, 3, 0.5, { font: HFONT, size: 24, italic: true, color: MUTED });
+  text(s, "flag{rP4ck_l4y3rs_4r3_fun}", 0.65, 6.2, 7, 0.35, { font: CFONT, size: 11, color: DIM });
+}
+
+pres.writeFile({ fileName: "rpack-conference.pptx" }).then(() => console.log("wrote"));

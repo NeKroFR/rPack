@@ -1,7 +1,7 @@
-# Slide deck
+# Conference deck
 
-`rpack-reversing.pdf` is the rendered deck. `rpack-reversing.pptx` is the editable
-source. `generate.js` regenerates the deck with pptxgenjs:
+`rpack-conference.pdf` is the rendered 20-slide conference talk.
+`rpack-conference.pptx` is the editable source. `generate.js` regenerates it:
 
 ```sh
 npm install pptxgenjs
