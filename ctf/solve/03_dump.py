@@ -35,6 +35,13 @@ def main() -> None:
         exe = os.readlink(f"/proc/{proc.pid}/exe")
         print(f"pid={proc.pid}")
         print(f"/proc/{proc.pid}/exe -> {exe}")
+        fds = sorted(os.listdir(f"/proc/{proc.pid}/fd"), key=int)
+        print(f"fds -> {fds}")
+        with open(f"/proc/{proc.pid}/maps", encoding="utf-8", errors="replace") as maps:
+            for line in maps:
+                if "memfd:" in line:
+                    print(f"map -> {line.strip()}")
+                    break
         shutil.copyfile(f"/proc/{proc.pid}/exe", output)
         os.chmod(output, 0o755)
         print(f"dumped {output}")

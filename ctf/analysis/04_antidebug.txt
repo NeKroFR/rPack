@@ -1,8 +1,8 @@
-./solve/02_antidebug.sh: line 8: 13873 Done                    echo 'flag{x}'
-     13874 Segmentation fault      (core dumped) | strace -qq -o /tmp/rpack-antidebug.strace ./challenge/rpack-challenge
+./solve/02_antidebug.sh: line 8: 20180 Done                    echo 'flag{x}'
+     20181 Segmentation fault      (core dumped) | strace -qq -o /tmp/rpack-antidebug.strace ./challenge/rpack-challenge
 exit=139 (expected 139: bait after TracerPid detection)
 mprotect(0x4a5000, 20480, PROT_READ)    = 0
 prctl(PR_SET_DUMPABLE, SUID_DUMP_DISABLE) = 0
-fstat(1, 0x7ffcdd393f50)                = 0
+fstat(1, 0x7ffeff5b18c0)                = 0
 --- SIGSEGV {si_signo=SIGSEGV, si_code=SEGV_MAPERR, si_addr=NULL} ---
 +++ killed by SIGSEGV +++

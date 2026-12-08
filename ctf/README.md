@@ -36,6 +36,7 @@ make antidebug # expected bait (139)
 make dump     # dynamically dump the inner ELF to inner.elf
 make disasm   # disassemble the dumped checker
 make flag     # recover the flag
+make analysis # regenerate ctf/analysis/ captures
 make demo     # run the whole chain
 ```
 

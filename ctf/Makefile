@@ -1,7 +1,7 @@
 RPACK ?= ../target/release/rpack
 CHALLENGE := challenge/rpack-challenge
 
-.PHONY: all packer clean distclean inspect antidebug dump disasm flag demo repack
+.PHONY: all packer clean distclean inspect antidebug dump disasm flag demo repack analysis
 
 all: $(CHALLENGE)
 
@@ -39,6 +39,9 @@ disasm: inner.elf
 
 flag:
 	python3 solve/05_solve.py
+
+analysis:
+	./analysis/run.sh
 
 demo: $(CHALLENGE)
 	@python3 solve/01_inspect.py $(CHALLENGE) | sed -n '1,7p'

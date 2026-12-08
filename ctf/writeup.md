@@ -54,11 +54,16 @@ payload has already been reconstructed by the time we see them.
 ### 1.1 Stub + appended data
 
 ```console
-$ readelf -l challenge/rpack-challenge | sed -n '1,12p'
-...
-Type           Offset             VirtAddr           FileSiz ...
-LOAD           0x0000000000000000 0x0000000000000000 0x1d...
-...
+$ file challenge/rpack-challenge
+challenge/rpack-challenge: ELF 64-bit LSB pie executable, x86-64,
+version 1 (SYSV), static-pie linked, ... stripped
+
+$ readelf -h challenge/rpack-challenge
+  Type:                              DYN (Position-Independent Executable)
+  Machine:                           Advanced Micro Devices X86-64
+  Entry point address:               0x104280
+  Start of program headers:          64
+  Start of section headers:          2153792
 ```
 
 The stub is a normal static-pie ELF. rPack does not add program headers for the
@@ -72,6 +77,21 @@ magic     8   "RPACK001"
 version   2   u16 = 2
 flags     2   u16 (bit 0 = anti-analysis)
 reserved  4
+```
+
+The last 256 bytes show the size table, the four hashes, the `RPACK001` footer,
+and the final self-hash:
+
+```console
+$ xxd -s -256 challenge/rpack-challenge
+...
+00a58ab1: a21e 6e18 e509 cea3 700c 0000 0000 0000  ..n.....p.......
+00a58ac1: 4210 0000 0000 0000 4210 0000 0000 0000  B.......B.......
+00a58ad1: 4578 8400 0000 0000 8838 0000 0000 0000  Ex.......8.......
+...
+00a58b61: 5250 4143 4b30 3031 0200 0100 0000 0000  RPACK001........
+00a58b71: 2f50 a033 f88d bce7 439d 0483 3bc6 2d36  /P.3....C...;.-6
+00a58b81: 34ec 03e0 6ed3 8b46 5e13 c621 ff1c 5d35  4...n..F..!...]5
 ```
 
 ### 1.2 Trailer
@@ -136,13 +156,16 @@ Every capture is checked in under `analysis/`:
 
 | File | Contents |
 |---|---|
+| `analysis/00_elf.txt` | `file`/`readelf` on the stub |
+| `analysis/01_trailer_hex.txt` | last 256 bytes |
 | `analysis/01_inspect.txt` | trailer + offsets + extracted blobs |
 | `analysis/02_extract.txt` | `file`, `xxd`, `sha256sum` of the blobs |
 | `analysis/03_strings.txt` | no plaintext flag in packed/encrypted data |
 | `analysis/04_antidebug.txt` | real `strace` bait output |
 | `analysis/05_dump.txt` | real `/proc/<pid>/exe` dump |
 | `analysis/06_disasm.txt` | full `.text` disassembly |
-| `analysis/07_flag.txt` | solver output + challenge verification |
+| `analysis/07_inner_elf.txt` | `file`/`readelf` on the dump |
+| `analysis/08_flag.txt` | solver output + challenge verification |
 
 `flags = 0x0001` confirms anti-analysis. Reading backwards:
 
@@ -247,8 +270,10 @@ $ file /tmp/inner.elf
 
 ```console
 $ python3 solve/03_dump.py challenge/rpack-challenge inner.elf
-pid=13896
-/proc/13896/exe -> /memfd:rpack-challenge (deleted)
+pid=20268
+/proc/20268/exe -> /memfd:rpack-challenge (deleted)
+fds -> ['0', '1', '2']
+map -> 5e6cbd515000-5e6cbd516000 r--p ... /memfd:rpack-challenge (deleted)
 dumped inner.elf
 ```
 
@@ -355,6 +380,7 @@ $ make antidebug        # expected 139
 $ make dump
 $ make disasm
 $ make flag
+$ make analysis
 $ make demo
 ```
 

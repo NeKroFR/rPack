@@ -395,7 +395,7 @@ self-hash  10849137 .. 10849169 (32)`, 6.8, 1.9, 5.85, 2.7, 9.5);
 {
   const s = base(17, "04 / the case study");
   title(s, "Dynamic route", "Anti-debug catches tracers; it does not catch /proc");
-  code(s, "$ ./solve/02_antidebug.sh\n--- SIGSEGV {si_addr=NULL} ---\n+++ killed by SIGSEGV +++\nexit=139\n\n$ python3 solve/03_dump.py challenge/rpack-challenge inner.elf\npid=40826\n/proc/40826/exe -> /memfd:rpack-challenge (deleted)\ndumped inner.elf", 0.65, 1.9, 7.4, 2.7, 10.5);
+  code(s, "$ ./solve/02_antidebug.sh\n--- SIGSEGV {si_addr=NULL} ---\n+++ killed by SIGSEGV +++\nexit=139\n\n$ python3 solve/03_dump.py challenge/rpack-challenge inner.elf\npid=20268\n/proc/20268/exe -> /memfd:rpack-challenge (deleted)\nfds -> ['0', '1', '2']\nmap -> ... /memfd:rpack-challenge (deleted)\ndumped inner.elf", 0.65, 1.9, 7.4, 2.7, 10.0);
   text(s, "TracerPid has weight 3.0: any ptrace tool hits the threshold and runs the bait binary.", 8.4, 1.95, 4.3, 1.0, { size: 13.5 });
   text(s, "A normal launch plus /proc/<pid>/exe uses no ptrace. The running image is readable even though the memfd fd is sealed and CLOEXEC.", 8.4, 3.1, 4.3, 1.5, { size: 13.5, color: LIME });
   text(s, "The payload must be executable on this machine. That is the structural limit.", 0.65, 5.75, 11.9, 0.6, { font: HFONT, size: 20, italic: true, color: MUTED });

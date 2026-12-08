@@ -1,3 +1,5 @@
-pid=13896
-/proc/13896/exe -> /memfd:rpack-challenge (deleted)
+pid=20268
+/proc/20268/exe -> /memfd:rpack-challenge (deleted)
+fds -> ['0', '1', '2']
+map -> 5e6cbd515000-5e6cbd516000 r--p 00000000 00:01 9289                       /memfd:rpack-challenge (deleted)
 dumped analysis/raw/inner.elf
